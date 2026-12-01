@@ -1,0 +1,17 @@
+.build/
+build/
+dist/
+.venv/
+vendor/
+.swiftpm/
+apple/LANPlayCore.xcframework/
+apple/build/
+*.xcodeproj/xcuserdata/
+apple/*.xcodeproj/
+.signing
+.cloudflare/
+.claude/
+.env
+.env.*
+*.p12
+*.key

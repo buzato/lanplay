@@ -1,0 +1,202 @@
+name: LANPlay
+options:
+  bundleIdPrefix: dev.buzato
+  deploymentTarget:
+    iOS: "17.0"
+    tvOS: "17.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Filled from .signing by the scripts (LANPLAY_TEAM); empty without it.
+    DEVELOPMENT_TEAM: "${LANPLAY_TEAM}"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # The core library is built for Apple silicon only (every Mac that runs these simulators).
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: LANPlay
+    INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.games
+    INFOPLIST_KEY_NSLocalNetworkUsageDescription: O LANPlay conversa com o seu PS5 na rede local para fazer o streaming.
+    INFOPLIST_KEY_NSMicrophoneUsageDescription: O microfone é enviado ao PS5 para o chat de voz, só quando você o liga.
+    INFOPLIST_KEY_GCSupportsControllerUserInteraction: YES
+    INFOPLIST_KEY_GCSupportsGameMode: YES
+    INFOPLIST_KEY_UIRequiresFullScreen: YES
+    INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+    INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Os clipes do jogo podem ir para as Fotos, se você ligar isso nas configurações.
+
+targetTemplates:
+  LANPlayApp:
+    type: application
+    sources:
+      - path: ../Sources/LANPlay
+        excludes:
+          - LANPlayApp.swift
+          - Views/HomeView.swift
+          - Views/Home.swift
+          - Views/SettingsWindow.swift
+          - Views/StreamView.swift
+          - Views/ScreenChoice.swift
+          - Views/NetworkSheets.swift
+          - Views/HistoryView.swift
+          - Views/MappingSheet.swift
+          - Stream/AWDLGuard.swift
+          - Model/DiscordPresence.swift
+      - path: App
+      - path: Resources/cacert.pem
+        buildPhase: resources
+    dependencies:
+      - framework: LANPlayCore.xcframework
+        embed: false
+    info:
+      path: build/Info-${target_name}.plist
+      properties:
+        NSBonjourServices: [_psremoteplay._udp, _lanplay-pad._tcp]
+        # Clips saved on the iPhone/iPad show up in the Files app (On My iPhone › LANPlay).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.buzato.lanplay
+            CFBundleURLSchemes: [lanplay]
+
+targets:
+  LANPlay-iOS:
+    templates: [LANPlayApp]
+    platform: iOS
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+    sources:
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - target: LANPlay-MobileWidgets
+        embed: true
+    info:
+      path: build/Info-LANPlay-iOS.plist
+      properties:
+        NSSupportsLiveActivities: true
+        LANPlayAppGroup: group.dev.buzato.lanplay
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Mobile.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: dev.buzato.lanplay.mobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_NAME: LANPlay
+  LANPlay-tvOS:
+    templates: [LANPlayApp]
+    platform: tvOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.buzato.lanplay.tv
+        PRODUCT_NAME: LANPlay
+
+  # The Mac app, from the same sources as the Swift package (which stays for the tests).
+  LANPlay-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: ../Sources/LANPlay
+      - path: ../Sources/CChiaki/bridge.c
+      - path: Resources/Assets.xcassets
+    dependencies:
+      - target: LANPlay-Widgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_NAME: LANPlay
+        PRODUCT_BUNDLE_IDENTIFIER: dev.buzato.lanplay
+        # scripts/publish-mac.sh passes the published version and build number (auto-update).
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        CODE_SIGN_ENTITLEMENTS: LANPlay-macOS.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: ../Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Development"
+        ENABLE_HARDENED_RUNTIME: NO
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../Sources/CChiaki/include
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/../Sources/CChiaki/include
+          - $(SRCROOT)/../vendor/chiaki-ng/lib/include
+          - $(SRCROOT)/../build/chiaki/lib/include
+          - /opt/homebrew/opt/openssl@3/include
+          - /opt/homebrew/include
+        LIBRARY_SEARCH_PATHS: /opt/homebrew/lib
+        OTHER_LDFLAGS:
+          - $(SRCROOT)/../build/chiaki/lib/libchiaki.a
+          - $(SRCROOT)/../build/chiaki/third-party/libjerasure.a
+          - $(SRCROOT)/../build/chiaki/third-party/libgf_complete.a
+          - $(SRCROOT)/../build/chiaki/third-party/nanopb/libprotobuf-nanopb.a
+          - $(SRCROOT)/../build/chiaki/third-party/curl/lib/libcurl.a
+          - /opt/homebrew/opt/openssl@3/lib/libssl.a
+          - /opt/homebrew/opt/openssl@3/lib/libcrypto.a
+          - -lopus
+          - -ljson-c
+          - -lminiupnpc
+          - -levent
+          - -lz
+          - -framework CoreServices
+          - -framework SystemConfiguration
+          - -framework Security
+
+  # Desktop widget: reads what the app writes into the shared App Group (Integration/WidgetSnapshot).
+  LANPlay-Widgets:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Widgets/LANPlayWidget.swift
+      - path: Widgets/Mac
+      - path: ../Sources/LANPlay/Integration/WidgetSnapshot.swift
+    info:
+      path: build/Info-LANPlay-Widgets.plist
+      properties:
+        CFBundleDisplayName: LANPlay
+        LANPlayAppGroup: $(TeamIdentifierPrefix)dev.buzato.lanplay
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: LANPlayWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: dev.buzato.lanplay.widgets
+        CODE_SIGN_ENTITLEMENTS: Widgets/Widgets.entitlements
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "Apple Development"
+        ENABLE_HARDENED_RUNTIME: NO
+        GENERATE_INFOPLIST_FILE: YES
+
+  # iPhone/iPad: Home Screen widget and the Live Activity of a session.
+  LANPlay-MobileWidgets:
+    type: app-extension
+    platform: iOS
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+    sources:
+      - path: Widgets/LANPlayWidget.swift
+      - path: Widgets/iOS
+      - path: ../Sources/LANPlay/Integration/WidgetSnapshot.swift
+      - path: ../Sources/LANPlay/Integration/SessionActivityAttributes.swift
+    info:
+      path: build/Info-LANPlay-MobileWidgets.plist
+      properties:
+        CFBundleDisplayName: LANPlay
+        LANPlayAppGroup: group.dev.buzato.lanplay
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: LANPlayMobileWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: dev.buzato.lanplay.mobile.widgets
+        CODE_SIGN_ENTITLEMENTS: Mobile.entitlements
+        GENERATE_INFOPLIST_FILE: YES

@@ -1,0 +1,34 @@
+diff --git a/lib/src/takion.c b/lib/src/takion.c
+index 9916009..48cd2fd 100644
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -39,6 +39,11 @@
+ // VERY similar to SCTP, see RFC 4960
+ 
+ #define TAKION_A_RWND 0x19000
++// LANPlay: kernel receive buffer, independent from the protocol window above.
++// 100 KiB overflowed in ~25 ms at 1080p60; 8 MiB is kern.ipc.maxsockbuf on macOS.
++#ifndef LANPLAY_SOCK_RCVBUF
++#define LANPLAY_SOCK_RCVBUF (7 * 1024 * 1024)
++#endif
+ #define TAKION_OUTBOUND_STREAMS 0x64
+ #define TAKION_INBOUND_STREAMS 0x64
+ 
+@@ -261,7 +266,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
+ 			CHIAKI_LOGE(takion->log, "Takion had problem reading extra messages from socket using PSN Connection with error: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+ 			goto error_sock;
+ 		}
+-		const int rcvbuf_val = takion->a_rwnd;
++		const int rcvbuf_val = LANPLAY_SOCK_RCVBUF;
+ 		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+ 		if(r < 0)
+ 		{
+@@ -349,7 +354,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
+ 			ret = CHIAKI_ERR_NETWORK;
+ 			goto error_pipe;
+ 		}
+-		const int rcvbuf_val = takion->a_rwnd;
++		const int rcvbuf_val = LANPLAY_SOCK_RCVBUF;
+ 		int r = setsockopt(takion->sock, SOL_SOCKET, SO_RCVBUF, (const CHIAKI_SOCKET_BUF_TYPE)&rcvbuf_val, sizeof(rcvbuf_val));
+ 		if(r < 0)
+ 		{

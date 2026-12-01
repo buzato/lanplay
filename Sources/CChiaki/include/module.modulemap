@@ -1,0 +1,4 @@
+module CChiaki {
+    header "lanplay_bridge.h"
+    export *
+}
