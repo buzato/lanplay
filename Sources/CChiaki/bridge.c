@@ -198,7 +198,10 @@ LPSession *lp_session_start(const LPConnectConfig *cfg, LPCallbacks cb, void *ct
 		default: ci.video_profile.codec = CHIAKI_CODEC_H264; break;
 	}
 	ci.video_profile_auto_downgrade = true;
-	ci.enable_keyboard = true;
+	// The console's on-screen keyboard (typing from here) only on the local network. Over PSN the
+	// keyboard enable goes with a made-up signature (libchiaki's ctrl.c has a TODO there); chiaki-ng
+	// never enables it, and with it on the console stopped answering right after the session id.
+	ci.enable_keyboard = !(cfg->psn_token && cfg->psn_token[0]);
 	ci.enable_dualsense = true;
 	ci.audio_video_disabled = (ChiakiDisableAudioVideo)(cfg->disable_av & 3);
 	ci.auto_regist = false;
