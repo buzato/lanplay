@@ -10,6 +10,8 @@ struct PSNTokens: Codable, Equatable {
     var accountIDBase64: String
     /// What the user calls this account ("Eu", "Irmão"...).
     var name: String? = nil
+    /// Issued by the v3 endpoint (npsso login): refreshed there first. Missing: the 2.0 one.
+    var v3: Bool? = nil
 }
 
 enum Keychain {
@@ -116,7 +118,7 @@ final class PSNSession: ObservableObject {
     func validAccessToken() async throws -> String {
         guard var t = tokens else { throw Failure.notLoggedIn }
         if t.expires.timeIntervalSinceNow > 300 { return t.access }
-        guard let fresh = try? await PSNAccount.refresh(t.refresh) else { throw Failure.refreshFailed }
+        guard let fresh = try? await PSNAccount.refresh(t.refresh, viaV3: t.v3 ?? false) else { throw Failure.refreshFailed }
         t.access = fresh.access
         t.refresh = fresh.refresh
         t.expires = fresh.expires
