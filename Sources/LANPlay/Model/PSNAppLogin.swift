@@ -18,11 +18,14 @@ enum PSNAppLogin {
     }
 
     enum Failure: LocalizedError {
-        case badNpsso, noToken
+        case badNpsso, noToken, expiredLogin
+        /// The token endpoint said no: HTTP status and OAuth "error".
+        case refused(status: Int, code: String)
         var errorDescription: String? {
             switch self {
             case .badNpsso: "A PSN não aceitou o npsso. Entre em playstation.com e copie o valor de novo."
-            case .noToken: "A PSN não devolveu o acesso."
+            case .noToken, .refused: "A PSN não devolveu o acesso."
+            case .expiredLogin: "A sua entrada na PSN venceu. Entre de novo."
             }
         }
     }
@@ -59,9 +62,12 @@ enum PSNAppLogin {
         var body = URLComponents()
         body.queryItems = items
         req.httpBody = body.percentEncodedQuery?.data(using: .utf8)
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let access = json["access_token"] as? String else { throw Failure.noToken }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard let access = json["access_token"] as? String else {
+            throw Failure.refused(status: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                                  code: String((json["error"] as? String ?? "").prefix(40)))
+        }
         return Tokens(access: access, refresh: json["refresh_token"] as? String ?? "",
                       expires: Date().addingTimeInterval(json["expires_in"] as? Double ?? 3600))
     }
@@ -80,31 +86,82 @@ final class PSNAppSession: ObservableObject {
     @Published private(set) var expired = false
     var isConnected: Bool { tokens != nil && !expired }
 
-    init() {
-        if let data = Keychain.load(account: "app-tokens") {
-            tokens = try? JSONDecoder().decode(PSNAppLogin.Tokens.self, from: data)
-        }
+    private let signIn: (String) async throws -> PSNAppLogin.Tokens
+    private let renew: (PSNAppLogin.Tokens) async throws -> PSNAppLogin.Tokens
+    private let save: (Data) -> Void
+    private let forget: () -> Void
+    private let log: (String) -> Void
+    /// The renewal under way, shared by everyone asking: PSN may change the refresh token each time.
+    private var renewing: Task<String, Error>?
+    /// Changes with every sign in or out; a renewal of an older one is thrown away.
+    private var generation = 0
+
+    /// The parameters exist for the tests (no Keychain, no network).
+    init(load: () -> Data? = { Keychain.load(account: "app-tokens") },
+         save: @escaping (Data) -> Void = { Keychain.save($0, account: "app-tokens") },
+         forget: @escaping () -> Void = { Keychain.delete(account: "app-tokens") },
+         signIn: @escaping (String) async throws -> PSNAppLogin.Tokens = { try await PSNAppLogin.login(npsso: $0) },
+         renew: @escaping (PSNAppLogin.Tokens) async throws -> PSNAppLogin.Tokens = { try await PSNAppLogin.refresh($0) },
+         log: @escaping (String) -> Void = { SessionLog.shared.write($0) }) {
+        self.save = save
+        self.forget = forget
+        self.signIn = signIn
+        self.renew = renew
+        self.log = log
+        if let data = load() { tokens = try? JSONDecoder().decode(PSNAppLogin.Tokens.self, from: data) }
     }
 
     func connect(npsso: String) async throws {
-        store(try await PSNAppLogin.login(npsso: npsso))
+        let new = try await signIn(npsso)
+        newLogin()
+        store(new)
     }
 
     func disconnect() {
+        newLogin()
         tokens = nil
-        Keychain.delete(account: "app-tokens")
+        forget()
+    }
+
+    private func newLogin() {
+        generation += 1
+        renewing = nil
+        expired = false
     }
 
     func validToken() async throws -> String {
-        guard var t = tokens else { throw PSNAppLogin.Failure.noToken }
-        if t.expires.timeIntervalSinceNow > 300 { return t.access }
-        t = try await PSNAppLogin.refresh(t)
-        store(t)
-        return t.access
+        guard let old = tokens else { throw PSNAppLogin.Failure.noToken }
+        if expired { throw PSNAppLogin.Failure.expiredLogin }
+        if old.expires.timeIntervalSinceNow > 300 { return old.access }
+        if let renewing { return try await renewing.value }
+        let started = generation
+        let task = Task { () throws -> String in
+            do {
+                var new = try await renew(old)
+                // Signed out or in again meanwhile: answer with the login there is now.
+                guard started == generation else { return try await validToken() }
+                renewing = nil
+                if new.refresh.isEmpty { new.refresh = old.refresh }
+                store(new)
+                return new.access
+            } catch {
+                guard started == generation else { return try await validToken() }
+                renewing = nil
+                if case PSNAppLogin.Failure.refused(let status, let code) = error {
+                    log("PSN: o acesso não foi renovado (HTTP \(status), \(code))")
+                    if code == "invalid_grant", status == 400 || status == 401 { expired = true }
+                } else {
+                    log("PSN: o acesso não foi renovado (HTTP 0, rede \((error as? URLError)?.code.rawValue ?? 0))")
+                }
+                throw error
+            }
+        }
+        renewing = task
+        return try await task.value
     }
 
     private func store(_ t: PSNAppLogin.Tokens) {
         tokens = t
-        if let data = try? JSONEncoder().encode(t) { Keychain.save(data, account: "app-tokens") }
+        if let data = try? JSONEncoder().encode(t) { save(data) }
     }
 }

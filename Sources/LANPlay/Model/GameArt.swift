@@ -22,6 +22,20 @@ final class GameArt: ObservableObject {
     /// Icons PSN presence pointed at, tried before everything else.
     private var hinted: [String: URL] = [:]
 
+    /// Bumped when a small copy gets ready, for the grids to draw it.
+    @Published private(set) var thumbnailsReady = 0
+    private let thumbnails: NSCache<NSString, CGImage> = {
+        let c = NSCache<NSString, CGImage>()
+        c.totalCostLimit = 128 << 20 // about 120 covers of 512 px
+        return c
+    }()
+    private var shrinking: Set<String> = []
+    private var noThumbnail: Set<String> = []
+    private var downloads: [String: Task<Data?, Never>] = [:]
+    private var badHints: Set<URL> = []
+    private var busy = 0
+    private var queue: [CheckedContinuation<Void, Never>] = []
+
     /// PSN presence gave an icon for this title: use it first.
     func hint(_ url: URL, for titleID: String) {
         let id = Self.normalized(titleID)
@@ -73,30 +87,90 @@ final class GameArt: ObservableObject {
         return t.contains("_") ? t : t + "_00"
     }
 
+    /// A copy of about 512 px for grids, full covers being too big to keep by the dozen. `hint` is the
+    /// image PSN listed for the game. Nil while loading; `thumbnailsReady` changes when it arrives.
+    func thumbnail(for titleID: String, hint url: URL? = nil) -> CGImage? {
+        let id = Self.normalized(titleID)
+        guard !id.isEmpty else { return nil }
+        if let url, hinted[id] == nil {
+            hinted[id] = url
+            noThumbnail.remove(id)
+        }
+        if let image = thumbnails.object(forKey: id as NSString) { return image }
+        if !shrinking.contains(id), !noThumbnail.contains(id) {
+            shrinking.insert(id)
+            Task { await makeThumbnail(id) }
+        }
+        return nil
+    }
+
+    /// Ready pictures for the tests that draw the screens; nil: this title has none.
+    func seedThumbnail(_ image: CGImage?, for titleID: String) {
+        let id = Self.normalized(titleID)
+        if let image { thumbnails.setObject(image, forKey: id as NSString) } else { noThumbnail.insert(id) }
+    }
+
+    private func makeThumbnail(_ id: String) async {
+        defer { shrinking.remove(id) }
+        let file = dir.appendingPathComponent(id + ".img")
+        var image = await Task.detached { (try? Data(contentsOf: file)).flatMap { Self.shrink($0) } }.value
+        if image == nil, let data = await download(id) {
+            image = await Task.detached { Self.shrink(data) }.value
+        }
+        guard let image else { noThumbnail.insert(id); return }
+        thumbnails.setObject(image, forKey: id as NSString, cost: image.bytesPerRow * image.height)
+        thumbnailsReady &+= 1
+    }
+
     private func load(_ id: String) async {
         defer { loading.remove(id) }
-        let file = dir.appendingPathComponent(id + ".img"), miss = dir.appendingPathComponent(id + ".none")
+        let file = dir.appendingPathComponent(id + ".img")
         if let data = try? Data(contentsOf: file), let image = Self.decode(data) {
             covers[id] = image
             return
         }
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: miss.path),
-           let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < 24 * 3600 { return }
+        if let data = await download(id), let image = Self.decode(data) { covers[id] = image }
+    }
 
-        for url in await candidateURLs(id) {
+    /// Fetches the cover and keeps it on disk: once per title at a time, and a few titles at a time.
+    private func download(_ id: String) async -> Data? {
+        if let task = downloads[id] { return await task.value }
+        let task = Task { await fetch(id) }
+        downloads[id] = task
+        let data = await task.value
+        downloads[id] = nil
+        return data
+    }
+
+    private func fetch(_ id: String) async -> Data? {
+        // The newest asked for goes first: it is what is on screen.
+        if busy >= 4 { await withCheckedContinuation { queue.append($0) } } else { busy += 1 }
+        defer { if let next = queue.popLast() { next.resume() } else { busy -= 1 } }
+
+        let file = dir.appendingPathComponent(id + ".img"), miss = dir.appendingPathComponent(id + ".none")
+        func keep(_ url: URL) async -> Data? {
             guard let (data, response) = try? await session.data(from: url),
-                  (response as? HTTPURLResponse)?.statusCode == 200, let image = Self.decode(data) else { continue }
+                  (response as? HTTPURLResponse)?.statusCode == 200, Self.decode(data) != nil else { return nil }
             try? data.write(to: file, options: .atomic)
             try? FileManager.default.removeItem(at: miss)
-            covers[id] = image
-            return
+            return data
+        }
+        if let url = hinted[id], !badHints.contains(url) {
+            if let data = await keep(url) { return data }
+            badHints.insert(url)
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: miss.path),
+           let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) < 24 * 3600 { return nil }
+        for url in await candidateURLs(id) where !badHints.contains(url) {
+            if let data = await keep(url) { return data }
         }
         FileManager.default.createFile(atPath: miss.path, contents: nil)
+        return nil
     }
 
     /// Image URLs worth trying, best first.
     private func candidateURLs(_ id: String) async -> [URL] {
-        var urls: [URL] = hinted[id].map { [$0] } ?? []
+        var urls: [URL] = []
         let region = Locale.current.region?.identifier ?? "US"
         let language = Locale.current.language.languageCode?.identifier ?? "en"
 
@@ -169,6 +243,15 @@ final class GameArt: ObservableObject {
         if let icons = json["icons"] as? [[String: Any]] { urls += icons.compactMap { $0["icon"] as? String } }
         if let icon = json["icon"] as? String { urls.append(icon) }
         return urls.compactMap(URL.init(string:))
+    }
+
+    /// Decodes a smaller copy right away, for use off the main thread.
+    nonisolated static func shrink(_ data: Data, side: Int = 512) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary)
     }
 
     nonisolated static func decode(_ data: Data) -> CGImage? {
