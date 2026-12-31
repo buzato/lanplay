@@ -76,7 +76,9 @@ enum PSNAppLogin {
 @MainActor
 final class PSNAppSession: ObservableObject {
     @Published private(set) var tokens: PSNAppLogin.Tokens?
-    var isConnected: Bool { tokens != nil }
+    /// PSN refused the stored login: it asks to sign in again.
+    @Published private(set) var expired = false
+    var isConnected: Bool { tokens != nil && !expired }
 
     init() {
         if let data = Keychain.load(account: "app-tokens") {

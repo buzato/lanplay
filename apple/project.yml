@@ -46,6 +46,8 @@ targetTemplates:
           - Views/ScreenChoice.swift
           - Views/NetworkSheets.swift
           - Views/HistoryView.swift
+          - Views/LibraryView.swift
+          - Views/Look.swift
           - Views/MappingSheet.swift
           - Stream/AWDLGuard.swift
           - Model/DiscordPresence.swift

@@ -1,6 +1,15 @@
 import Charts
 import SwiftUI
 
+/// Sessões: time per game, and every session with how the network behaved. The shell draws the background.
+struct SessionsPage: View {
+    @ObservedObject var history = SessionHistory.shared
+    @EnvironmentObject private var nav: HomeNav
+    @Environment(\.look) private var look
+
+    var body: some View { Text("Sessões") }
+}
+
 /// "Histórico": every session with how the network behaved, to see whether it got worse.
 struct HistorySheet: View {
     @ObservedObject var history = SessionHistory.shared

@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// Ajustes: categories at the left, the options of one at the right. The shell draws the background.
+struct SettingsPage: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject private var nav: HomeNav
+    @Environment(\.look) private var look
+
+    var body: some View { Text("Ajustes") }
+}
+
+/// What `HomeNav.openSettings` can ask for.
+enum SettingsCategory: String, CaseIterable, Identifiable {
+    case picture = "Imagem", sound = "Som e vibração", controls = "Controles", screen = "Tela e rede"
+    case panel = "Painel do jogo", profiles = "Perfis por jogo", clips = "Clipes", account = "Conta PSN"
+    case integrations = "Atalhos e avisos", about = "Sobre"
+    var id: String { rawValue }
+}
+
 /// "Configurações" from the home screen (⌘,): streaming settings, the PSN account, per-game
 /// profiles, and Shortcuts / Discord, each in its own tab.
 struct SettingsWindow: View {
