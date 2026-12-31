@@ -2,20 +2,6 @@ import AppKit
 import CoreWLAN
 import SwiftUI
 
-/// The old home screen's colours (the new look takes its colours from Look.swift).
-enum HomeStyle {
-    static let background = Color(red: 0.059, green: 0.067, blue: 0.082)   // #0f1115
-    static let card = Color(red: 0.090, green: 0.102, blue: 0.125)         // #171a20
-    static let chip = Color(red: 0.106, green: 0.118, blue: 0.145)         // #1b1e25
-    static let border = Color(red: 0.149, green: 0.165, blue: 0.200)       // #262a33
-    static let blue = Color(red: 0, green: 0.439, blue: 0.820)             // #0070d1
-    static let navy = Color(red: 0.043, green: 0.165, blue: 0.310)         // #0b2a4f
-    static let secondaryText = Color(red: 0.765, green: 0.784, blue: 0.820)
-    static let label = Color(red: 0.604, green: 0.639, blue: 0.710)
-    static let on = Color(red: 0.239, green: 0.863, blue: 0.518)
-    static let rest = Color(red: 1, green: 0.710, blue: 0.278)
-}
-
 /// The home screen: the frame with the tabs (Jogar, Biblioteca, Sessões, Ajustes), lit by the chosen
 /// game's cover. With nothing paired, Jogar shows the welcome with the pairing steps and the consoles found.
 struct HomeView: View {
@@ -243,6 +229,9 @@ private struct HomeShell: View {
     @State private var mouse = CGPoint.zero
     @StateObject private var glance = NetworkGlance()
 
+    /// With a PS4 around, its edition of a game also counts.
+    private var hasPS4: Bool { store.consoles.contains { !$0.ps5 } }
+
     private var console: Console? {
         store.consoles.first { $0.id == selected } ?? model.primaryConsole ?? store.consoles.first
     }
@@ -286,7 +275,12 @@ private struct HomeShell: View {
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled { settled = true }
         }
-        .onAppear { glance.watch(console) }
+        .onAppear {
+            glance.watch(console)
+            library.keepBothEditions = hasPS4
+            nav.onClose = { sheet = nil }
+        }
+        .onChange(of: hasPS4) { _, both in library.keepBothEditions = both }
         .onChange(of: console?.host) { _, _ in glance.watch(console) }
         .onDisappear { glance.watch(nil) }
         // A game that has just opened on the console takes the screen.
@@ -403,7 +397,7 @@ private struct HomeShell: View {
         w.networkHeadline = glance.headline
         w.networkDetail = glance.detail.trimmingCharacters(in: .whitespaces)
         if let last = history.records.first(where: { $0.console == console.nickname }) {
-            w.lastSession = "\(HomeView.relative(last.start)), \(HistorySheet.duration(last.seconds))"
+            w.lastSession = "\(HomeView.relative(last.start)), \(SessionText.duration(last.seconds))"
             w.lastSessionDetail = String(format: "Latência %.1f ms, perda %.2g %%, %.0f Mbps",
                                          last.avgRttMs, last.avgLossPct, last.avgBitrateMbps)
         }

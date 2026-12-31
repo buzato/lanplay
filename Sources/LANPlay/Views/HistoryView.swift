@@ -99,7 +99,7 @@ struct SessionsPage: View {
                         line(nil, "Resumo", "Tempo por jogo e rede").id("overview")
                         ForEach(history.records) { r in
                             line(r.id, r.game ?? r.console,
-                                 "\(SessionText.when(r.start)), \(HistorySheet.duration(r.seconds))")
+                                 "\(SessionText.when(r.start)), \(SessionText.duration(r.seconds))")
                                 .id(r.id.uuidString)
                         }
                     }
@@ -205,7 +205,7 @@ struct SessionsPage: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(total.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text(HistorySheet.duration(total.seconds)).font(.system(size: 15, weight: .bold)).monospacedDigit()
+                    Text(SessionText.duration(total.seconds)).font(.system(size: 15, weight: .bold)).monospacedDigit()
                 }
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -233,7 +233,7 @@ struct SessionsPage: View {
                     .font(.system(size: 13)).foregroundStyle(look.soft)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
-                stat("Duração", HistorySheet.duration(r.seconds))
+                stat("Duração", SessionText.duration(r.seconds))
                 stat("Latência da rede", Self.number("%.1f ms", r.avgRttMs), Self.number("pico de %.0f ms", r.maxRttMs))
                 if let local = r.avgLocalMs {
                     stat("Chegada→tela", Self.number("%.1f ms", local), "decodificar e desenhar")
@@ -327,6 +327,12 @@ private extension View {
 
 /// Everyday wording for the history.
 enum SessionText {
+    /// "1 h 20 min", "11 min", "40 s".
+    static func duration(_ seconds: Int) -> String {
+        seconds >= 3600 ? "\(seconds / 3600) h \(seconds % 3600 / 60) min"
+            : seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) s"
+    }
+
     /// "Hoje, 14:03", "Ontem, 22:10", "12 de set., 22:10".
     static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let locale = Locale(identifier: "pt_BR")
@@ -346,34 +352,5 @@ enum SessionText {
 
     static func network(_ raw: String) -> String {
         raw == "local" ? "pela rede local" : raw.hasPrefix("internet") ? "pela internet" : raw
-    }
-}
-
-/// The history as a sheet, still opened by the home screen. Goes away when the branches are joined:
-/// Sessões (SessionsPage) is a tab.
-struct HistorySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.look) private var look
-    @StateObject private var nav = HomeNav()
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SessionsPage().environmentObject(nav)
-            HStack {
-                Spacer()
-                Button("Fechar") { dismiss() }.buttonStyle(LookButtonStyle(height: 40)).keyboardShortcut(.cancelAction)
-            }
-            .padding(16)
-        }
-        .frame(width: 900, height: 660)
-        .lookSheet(look)
-        // "Ir para Jogar" on the empty page: here that is closing the sheet.
-        .onAppear { nav.tab = .sessions }
-        .onChange(of: nav.tab) { _, tab in if tab == .play { dismiss() } }
-    }
-
-    static func duration(_ seconds: Int) -> String {
-        seconds >= 3600 ? "\(seconds / 3600) h \(seconds % 3600 / 60) min"
-            : seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) s"
     }
 }

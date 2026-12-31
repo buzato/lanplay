@@ -2,23 +2,6 @@ import AppKit
 import SwiftUI
 import CChiaki
 
-struct StatusBadge: View {
-    let state: FoundConsole.State?
-
-    var body: some View {
-        let (label, color): (String, Color) = switch state {
-        case .on?: ("Ligado", .green)
-        case .standby?: ("Em repouso", .orange)
-        case .unknown?: ("Respondendo", .yellow)
-        case nil: ("Não encontrado", .secondary)
-        }
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(label).font(.caption).foregroundStyle(color)
-        }
-    }
-}
-
 /// The StreamSettings options, by category: what Ajustes shows and what a console or game profile edits.
 /// Each row's id is the property it changes, so a test can tell that none was left out.
 struct SettingsForm: View {

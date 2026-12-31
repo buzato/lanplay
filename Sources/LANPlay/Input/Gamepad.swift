@@ -137,6 +137,14 @@ final class Gamepad: ObservableObject {
         didSet { if dialogHandler != nil { onChange?(Self.idle) } }
     }
     private var lastPhysical = Set<PSButton>()
+    private var lastStick: PSButton?
+
+    /// The left stick as an arrow in menus. It has to come back further than it went, so one push is one step.
+    static func stickDirection(x: Float, y: Float, last: PSButton?) -> PSButton? {
+        guard max(abs(x), abs(y)) > (last == nil ? 0.6 : 0.35) else { return nil }
+        if let last { return last }
+        return abs(x) > abs(y) ? (x < 0 ? .left : .right) : (y < 0 ? .down : .up)
+    }
 
     private static var idle: LPControllerState {
         var s = LPControllerState()
@@ -149,9 +157,13 @@ final class Gamepad: ObservableObject {
         let physical = Self.pressedButtons(pad)
         let newlyPressed = physical.subtracting(lastPhysical)
         lastPhysical = physical
+        let stick = Self.stickDirection(x: pad.leftThumbstick.xAxis.value, y: pad.leftThumbstick.yAxis.value, last: lastStick)
+        let pushed = stick != lastStick ? stick : nil
+        lastStick = stick
         if let dialogHandler {
             // Only fresh presses count, so the ○ of PS + ○ that opened the dialog does not answer it.
             newlyPressed.sorted { $0.rawValue < $1.rawValue }.forEach(dialogHandler)
+            if let pushed { dialogHandler(pushed) }
             return
         }
         let result = hotkeys.filter(physical, now: CACurrentMediaTime())

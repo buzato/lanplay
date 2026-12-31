@@ -626,27 +626,6 @@ extension Color {
     static let lookWarning = Color(red: 1, green: 0.66, blue: 0.45)
 }
 
-/// "Configurações" as a sheet, still opened by the home screen. Goes away when the branches are
-/// joined: Ajustes (SettingsPage) is a tab.
-struct SettingsWindow: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.look) private var look
-    @StateObject private var nav = HomeNav()
-
-    var body: some View {
-        VStack(spacing: 0) {
-            SettingsPage().environmentObject(nav)
-            HStack {
-                Spacer()
-                Button("OK") { dismiss() }.buttonStyle(LookButtonStyle(height: 40)).keyboardShortcut(.defaultAction)
-            }
-            .padding(16)
-        }
-        .frame(width: 900, height: 700)
-        .lookSheet(look)
-    }
-}
-
 /// Where the project lives. `support` (a donation page) stays nil until there is one: then the
 /// "Pagar um café" link is hidden.
 enum Project {

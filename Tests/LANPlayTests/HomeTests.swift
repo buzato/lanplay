@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import LANPlay
@@ -84,5 +85,29 @@ import Testing
         #expect(game?.iconURL?.absoluteString == "https://image.api.playstation.com/x.png")
         let idle = Data(#"{"basicPresence":{"availability":"availableToPlay","primaryPlatformInfo":{"onlineStatus":"online","platform":"PS5"}}}"#.utf8)
         #expect(PSNPresence.parse(idle) == nil)
+    }
+}
+
+@Suite struct HomePadTests {
+    @Test func stickIsOneStepPerPush() {
+        #expect(Gamepad.stickDirection(x: 0.4, y: 0, last: nil) == nil)
+        #expect(Gamepad.stickDirection(x: 0.8, y: 0.1, last: nil) == .right)
+        #expect(Gamepad.stickDirection(x: 0, y: 0.9, last: nil) == .up)
+        #expect(Gamepad.stickDirection(x: 0, y: -0.9, last: nil) == .down)
+        #expect(Gamepad.stickDirection(x: 0.5, y: 0.6, last: .right) == .right) // still the same push
+        #expect(Gamepad.stickDirection(x: 0.2, y: 0.1, last: .right) == nil)
+    }
+
+    @MainActor @Test func circleClosesASheetAndNothingElseGetsThrough() {
+        let nav = HomeNav()
+        var closed = 0, pressed = 0
+        nav.onClose = { closed += 1 }
+        nav.onButton[.play] = { _ in pressed += 1 }
+        nav.covered = true
+        nav.press(.cross); nav.press(.r1)
+        #expect(closed == 0 && pressed == 0 && nav.tab == .play)
+        nav.press(.circle)
+        // Without a running app in front there is nothing to check beyond this.
+        if NSApp?.isActive ?? true { #expect(closed == 1) }
     }
 }

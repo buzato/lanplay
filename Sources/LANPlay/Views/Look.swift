@@ -133,11 +133,17 @@ final class HomeNav: ObservableObject {
     @Published var covered = false
     /// The category Ajustes should open at (SettingsCategory's raw value); the page clears it.
     @Published var settingsCategory: String?
+    /// What ○ does with a sheet over the page; the rest of the controller waits.
+    var onClose: (() -> Void)?
     /// Keyed by page, so a page leaving the screen cannot take the handler of the one arriving.
     var onButton: [HomeTab: (PSButton) -> Void] = [:]
 
     func press(_ button: PSButton) {
-        guard NSApp?.isActive ?? true, !covered else { return }
+        guard NSApp?.isActive ?? true else { return }
+        if covered {
+            if button == .circle { onClose?() }
+            return
+        }
         usingPad = true
         switch button {
         case .l1: move(-1)
