@@ -39,8 +39,18 @@ struct SettingsPage: View {
         .onAppear {
             openRequested()
             nav.onButton[.settings] = { press($0) }
+            nav.onClose["settings"] = {
+                mapping = false
+                editing = nil
+                signingIn = false
+                otherWay = false
+                renaming = false
+            }
         }
-        .onDisappear { nav.onButton[.settings] = nil }
+        .onDisappear {
+            nav.onButton[.settings] = nil
+            nav.onClose["settings"] = nil
+        }
         .onChange(of: nav.settingsCategory) { _, _ in openRequested() }
         .onChange(of: covered) { _, new in nav.covered = new }
         .sheet(isPresented: $mapping) { MappingSheet(mapping: $store.settings.mapping) }

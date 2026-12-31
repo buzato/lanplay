@@ -61,6 +61,8 @@ struct PlayWorld {
     var psnApp = false
     var waking = false
     var opening = false
+    /// Being looked for in the PSN account.
+    var reaching = false
     var networkHeadline = ""
     var networkDetail = ""
     var profile: String?
@@ -187,8 +189,9 @@ enum PlayLogic {
 
     /// The line under the title.
     static func status(link: PlayLink, console: PlayConsole, internet: Bool, signedIn: Bool, game: PlayGame?, open: Bool,
-                       action: PlayAction?, byHand: Bool, waking: Bool, opening: Bool, now: Date = Date()) -> String {
+                       action: PlayAction?, byHand: Bool, waking: Bool, opening: Bool, reaching: Bool = false, now: Date = Date()) -> String {
         let ps = console.platform
+        if reaching { return "Procurando o \(ps) na sua conta PSN…" }
         if opening { return "Pedindo ao \(ps) para abrir o jogo…" }
         if waking { return "Acordando o \(ps). Costuma levar uns 20 segundos." }
         if open, link == .on {
@@ -294,10 +297,10 @@ enum PlayLogic {
         d.title = game?.name ?? console.name
         let internet = w.remotePlay || console.external
         d.buttons = buttons(link: w.link, ps5: console.ps5, internet: internet, signedIn: w.psnApp, game: game, open: isOpen,
-                            byHand: byHand, last: console.lastGame?.titleID, waking: w.waking, opening: w.opening)
-        d.busy = w.waking || w.opening
+                            byHand: byHand, last: console.lastGame?.titleID, waking: w.waking, opening: w.opening || w.reaching)
+        d.busy = w.waking || w.opening || w.reaching
         d.status = status(link: w.link, console: console, internet: internet, signedIn: w.psnApp, game: game, open: isOpen,
-                          action: d.buttons.first?.action, byHand: byHand, waking: w.waking, opening: w.opening, now: now)
+                          action: d.buttons.first?.action, byHand: byHand, waking: w.waking, opening: w.opening, reaching: w.reaching, now: now)
         d.profile = w.profile
 
         d.wireConsole = w.consoles.count > 1 ? console.name : console.platform

@@ -136,6 +136,29 @@ private func tempFolder() -> URL {
         #expect(again.games.count == 2 && again.error?.hasPrefix("Sem conexão") == true)
     }
 
+    @Test func anotherAccountStartsWithAnEmptyList() async throws {
+        let folder = tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = Gate<PSNLibrary.Listing>()
+        var late = false
+        let lib = library(folder) {
+            if late { return try await gate.wait() }
+            return PSNLibrary.Listing(games: [game("A", "Old account")])
+        }
+        await lib.load()
+        lib.toggleFavorite("A")
+        // The old account's list was still being read again when the account changed.
+        late = true
+        let reading = Task { await lib.load(force: true) }
+        await gate.arrived()
+        lib.forget()
+        #expect(lib.games.isEmpty && !lib.loading && lib.isFavorite("A"))
+        gate.answer(.success(PSNLibrary.Listing(games: [game("A", "Old account")])))
+        await reading.value
+        #expect(lib.games.isEmpty)
+        #expect(GameLibrary(folder: folder).games.isEmpty) // nor on disk
+    }
+
     @Test func neverReadsTwiceAtOnce() async throws {
         let folder = tempFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

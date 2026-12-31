@@ -25,6 +25,7 @@ struct HomeView: View {
             .onAppear {
                 guard model.session == nil else { return }
                 model.gamepad.dialogHandler = { [weak nav] button in nav?.press(button) }
+                model.gamepad.stickSideways = true
             }
             .onDisappear {
                 // A session's own question or menu may already hold the controller: leave it there.
@@ -277,11 +278,14 @@ private struct HomeShell: View {
         .onAppear {
             glance.watch(console)
             library.keepBothEditions = hasPS4
-            nav.onClose = { sheet = nil }
+            nav.onClose["home"] = { sheet = nil }
         }
         .onChange(of: hasPS4) { _, both in library.keepBothEditions = both }
         .onChange(of: console?.host) { _, _ in glance.watch(console) }
-        .onDisappear { glance.watch(nil) }
+        .onDisappear {
+            glance.watch(nil)
+            nav.onClose["home"] = nil
+        }
         // A game that has just opened on the console takes the screen.
         .onChange(of: openHere) { old, new in if old.console == new.console, new.title != nil { chosen = nil } }
         .onChange(of: model.waking) { _, id in if let id { select(id) } }
@@ -318,7 +322,7 @@ private struct HomeShell: View {
                 .environmentObject(psn).environmentObject(store).environmentObject(model)
                 .onDisappear {
                     model.objectWillChange.send()
-                    Task { await library.load(force: true) }
+                    Task { await library.load() } // signing in already read it again
                 }
         }
     }
@@ -370,7 +374,7 @@ private struct HomeShell: View {
         w.found = discovery.unpaired(store.consoles)
             .map { PlayFound(name: $0.name, address: $0.address, ps5: $0.ps5, on: $0.state == .on) }
         // Waking and opening have their own line on the page.
-        let own = model.opening != nil || (model.waking != nil && model.status?.hasPrefix("Acordando") == true)
+        let own = model.opening != nil || model.reaching != nil || (model.waking != nil && model.status?.hasPrefix("Acordando") == true)
         w.message = (own ? nil : model.status) ?? message
 
         guard let console else { return w }
@@ -393,6 +397,7 @@ private struct HomeShell: View {
             }
         w.waking = model.waking == console.id
         w.opening = model.opening?.console == console.id
+        w.reaching = model.reaching == console.id
         w.networkHeadline = glance.headline
         w.networkDetail = glance.detail.trimmingCharacters(in: .whitespaces)
         if let last = history.records.first(where: { $0.console == console.nickname }) {
@@ -416,7 +421,9 @@ private struct HomeShell: View {
     private func page() -> PlayData {
         _ = dismissals
         var data = PlayLogic.data(world(chosen: chosen))
-        data.profile = profile(data.selectedGame.flatMap { id in data.shelf.first { $0.titleID == id }?.name })
+        // Only the profile the session would really use: of the game open, or of the one to be opened.
+        let used = data.buttons.first?.action == .open || (data.openGame != nil && data.openGame == data.selectedGame)
+        data.profile = profile(used ? data.shelf.first { $0.titleID == data.selectedGame }?.name : nil)
         for g in data.shelf {
             if let url = g.imageURL { art.hint(url, for: g.titleID) }
             data.covers[g.titleID] = art.cover(for: g.titleID)
@@ -443,6 +450,7 @@ private struct HomeShell: View {
             var w = world(chosen: id)
             w.waking = false
             w.opening = false
+            w.reaching = false
             let data = PlayLogic.data(w)
             if let main = data.buttons.first?.action { run(main, game: data.shelf.first { PlayLogic.same($0.titleID, id) }) }
         case .showAll:
@@ -470,6 +478,7 @@ private struct HomeShell: View {
             dismissals += 1
         case .testTriggers: onTestTriggers()
         case .dismissMessage:
+            model.cancelAutoConnect() // its notice is the only thing on screen to close
             model.status = nil
             message = nil
         default:
@@ -504,6 +513,7 @@ private struct HomeShell: View {
         case .awayAccess: sheet = .away(console)
         case .autoConnect: store.autoConnectID = store.autoConnectID == console.id ? nil : console.id
         case .remove:
+            if [model.waking, model.reaching, model.opening?.console].contains(console.id) { model.cancelConnect() }
             store.consoles.removeAll { $0.id == console.id }
             selected = nil
             chosen = nil

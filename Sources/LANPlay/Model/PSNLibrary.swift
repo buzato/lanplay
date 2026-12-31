@@ -258,6 +258,8 @@ final class GameLibrary: ObservableObject {
     private var all: [PSNLibrary.Game] = []
     private var readAt: Date?
     private var reading: Task<Void, Never>?
+    /// Changes when the list is forgotten: what an older reading brings is thrown away.
+    private var generation = 0
     private let cacheFile, favoritesFile: URL
 
     /// `folder` nil: Application Support/LANPlay. Tests pass their own.
@@ -291,11 +293,26 @@ final class GameLibrary: ObservableObject {
         await task.value
     }
 
+    /// Drops the list and its copy on disk (another account); the favourites stay.
+    func forget() {
+        generation += 1
+        reading?.cancel()
+        reading = nil
+        loading = false
+        error = nil
+        all = []
+        readAt = nil
+        try? FileManager.default.removeItem(at: cacheFile)
+        publish()
+    }
+
     private func refresh(_ token: () async throws -> String) async {
+        let started = generation
         loading = true
-        defer { loading = false; reading = nil }
+        defer { if started == generation { loading = false; reading = nil } }
         do {
             var listing = try await read(try await token())
+            guard started == generation else { return }
             if !listing.purchasedRead {
                 // The never opened ones of last time stay until the purchases can be read again.
                 PSNLibrary.merge(purchased: all.filter { $0.owned && !$0.played }, into: &listing.games)
@@ -307,6 +324,7 @@ final class GameLibrary: ObservableObject {
             save(Cache(readAt: Date(), games: all), to: cacheFile)
             log("Biblioteca PSN: \(games.count) jogos")
         } catch {
+            guard started == generation else { return }
             self.error = Self.message(error)
             if let message = self.error { log("Biblioteca PSN: \(message)") }
         }

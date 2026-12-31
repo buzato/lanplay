@@ -127,6 +127,12 @@ final class AppModel: ObservableObject {
         let psnApp = self.psnApp
         GameArt.shared.psnToken = { try await psnApp.validToken() }
         library.token = { try await psnApp.validToken() }
+        psnApp.onAccountChange = { [weak self] in
+            // Another account: the games of the last one must not stay to be opened.
+            guard let self else { return }
+            self.library.forget()
+            if self.psnApp.isConnected { Task { await self.library.load(force: true) } }
+        }
         // Never leave the mouse captured when switching to another app.
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.session?.setKeyboardMouse(false) }
@@ -340,6 +346,9 @@ final class AppModel: ObservableObject {
     /// Cleared by any connection that starts meanwhile, so this one does not start on top of it.
     @Published private(set) var opening: Opening?
     private var openTask: Task<Void, Never>?
+    /// The console being looked for in the PSN account, for internet play.
+    @Published private(set) var reaching: UUID?
+    private var reachTask: Task<Void, Never>?
 
     /// Opens a game of the library: asks PSN to start it on the PS5 and connects. With the game
     /// already open, on a PS4 or without the PSN login, only connects.
@@ -361,25 +370,26 @@ final class AppModel: ObservableObject {
         let psnApp = self.psnApp
         openTask = Task { [weak self] in
             // Connects once, and only while this request is still the one wanted.
-            @MainActor func connect() {
+            @MainActor func connect(opened: Bool) {
                 guard let self, self.opening?.serial == request.serial else { return }
                 self.opening = nil
                 self.status = nil
                 guard self.session == nil, self.waking == nil else { return }
-                self.connectWhenReady(store.consoles.first { $0.id == console.id } ?? console, store: store)
+                self.connectWhenReady(store.consoles.first { $0.id == console.id } ?? console, store: store,
+                                      asked: opened ? game.name : nil)
             }
             var failure: String?
             do {
                 let token = try await psnApp.validToken()
                 try Task.checkCancellation()
-                try await PSNLibrary.launch(titleID: game.titleID, console: console.nickname, token: token) { connect() }
+                try await PSNLibrary.launch(titleID: game.titleID, console: console.nickname, token: token) { connect(opened: true) }
             } catch {
                 if Task.isCancelled { return }
                 failure = error.localizedDescription
                 SessionLog.shared.write("Abrir jogo: \(error.localizedDescription)")
             }
             if Task.isCancelled { return }
-            connect() // even when PSN refused: the console may still be reached
+            connect(opened: failure == nil) // even when PSN refused: the console may still be reached
             if let failure {
                 self?.status = failure
                 self?.session?.show(notice: failure)
@@ -389,12 +399,32 @@ final class AppModel: ObservableObject {
 
     /// Gives up a game being opened or a console being woken.
     func cancelConnect() {
-        openTask?.cancel()
-        openTask = nil
         let asked = opening != nil
-        opening = nil
-        cancelWake()
+        openTask?.cancel()
+        dropPending()
+        restOnConnect = false
+        status = nil
         if asked { status = "Cancelado. Se a PSN já recebeu o pedido, o jogo ainda pode abrir no console." }
+    }
+
+    /// Stops whatever was on its way to a connection: a new request, a connection or "Cancelar"
+    /// replaces it. A task clears its own mark before connecting, so it does not cancel itself.
+    private func dropPending() {
+        if opening != nil { openTask?.cancel() }
+        opening = nil
+        if reaching != nil { reachTask?.cancel() }
+        reaching = nil
+        wakeTask?.cancel()
+        waking = nil
+        cancelAutoConnect()
+    }
+
+    /// The favourite console is not connected to after all.
+    func cancelAutoConnect() {
+        guard let task = autoTask else { return }
+        task.cancel()
+        autoTask = nil
+        status = nil // it said the console was being opened
     }
 
     // MARK: PSN presence
@@ -550,6 +580,8 @@ final class AppModel: ObservableObject {
     }
 
     private var autoConnectDone = false
+    /// Waiting for the network search before connecting to the favourite.
+    private var autoTask: Task<Void, Never>?
 
     /// Connects to the favourite console once, right after launch. Holding ⌥ while the app
     /// opens skips it. Waits a few seconds for the network search, so a console in rest mode
@@ -560,20 +592,23 @@ final class AppModel: ObservableObject {
         guard let id = store.autoConnectID, let console = store.consoles.first(where: { $0.id == id }),
               session == nil, !NSEvent.modifierFlags.contains(.option) else { return }
         status = "Abrindo \(console.nickname)… (segure ⌥ ao abrir o app para ficar no menu)"
-        Task {
+        autoTask = Task {
             for _ in 0..<10 where discovery.match(console) == nil {
                 try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
             }
-            guard session == nil, waking == nil else { return }
+            guard !Task.isCancelled, session == nil, waking == nil, opening == nil, reaching == nil else { return }
+            autoTask = nil
             status = nil
             connectWhenReady(store.consoles.first(where: { $0.id == id }) ?? console, store: store)
         }
     }
 
     /// Connects, waking the console first when the network search sees it in rest mode.
-    /// Also follows the console to a new IP if DHCP moved it.
-    func connectWhenReady(_ console: Console, store: Store, kind: StreamSession.Kind = .full) {
-        opening = nil
+    /// Also follows the console to a new IP if DHCP moved it. `asked` is the game PSN was just told to
+    /// open: its profile is the one to use, whatever the console still says is open.
+    func connectWhenReady(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil) {
+        dropPending()
         var console = console
         if let found = discovery.match(console), found.address != console.host,
            let i = store.consoles.firstIndex(where: { $0.id == console.id }) {
@@ -585,16 +620,17 @@ final class AppModel: ObservableObject {
            !external.isEmpty {
             var away = console
             away.host = external
-            connect(away, settings: console.settings ?? store.settings, kind: kind)
+            let chosen = store.settings(for: console, game: asked)
+            connect(away, settings: chosen.settings, game: asked, profile: chosen.profile, kind: kind)
             return
         }
         if discovery.match(console) == nil, psn.isLoggedIn {
-            connectOverInternet(console, store: store, kind: kind)
+            connectOverInternet(console, store: store, kind: kind, asked: asked)
             return
         }
         guard discovery.match(console)?.state == .standby else {
             // The game open: the LAN answer when it says, else PSN presence (the PS5 no longer says).
-            let game = runningGame(for: console, live: discovery.match(console))?.name
+            let game = asked ?? runningGame(for: console, live: discovery.match(console))?.name
             let chosen = store.settings(for: console, game: game)
             connect(console, settings: chosen.settings, game: game, profile: chosen.profile, kind: kind)
             return
@@ -617,7 +653,7 @@ final class AppModel: ObservableObject {
                     guard !Task.isCancelled else { return }
                     self.waking = nil
                     self.status = nil
-                    let game = self.runningGame(for: console, live: self.discovery.match(console))?.name
+                    let game = asked ?? self.runningGame(for: console, live: self.discovery.match(console))?.name
                     let chosen = store.settings(for: console, game: game)
                     self.connect(console, settings: chosen.settings, game: game, profile: chosen.profile, kind: kind)
                     return
@@ -637,37 +673,36 @@ final class AppModel: ObservableObject {
 
     /// Reaches the console through PSN (away from home, or when the LAN search cannot see it).
     /// The console must be on or in rest mode with "stay connected to the internet" enabled.
-    func connectOverInternet(_ console: Console, store: Store, kind: StreamSession.Kind = .full) {
-        opening = nil
+    func connectOverInternet(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil) {
+        dropPending()
+        reaching = console.id
         status = "Procurando \(console.nickname) na sua conta PSN…"
-        Task {
+        reachTask = Task {
             do {
                 let duid = try await psn.deviceID(for: console)
+                if Task.isCancelled { return }
+                reaching = nil
                 if console.duid != duid, let i = store.consoles.firstIndex(where: { $0.id == console.id }) {
                     store.consoles[i].duid = duid // remembered: next time skips the lookup
                 }
                 status = nil
                 let psn = self.psn
-                connect(console, settings: console.settings ?? store.settings,
-                        internet: StreamSession.Internet(token: { try await psn.validAccessToken() }, duid: duid), kind: kind)
+                let chosen = store.settings(for: console, game: asked)
+                connect(console, settings: chosen.settings,
+                        internet: StreamSession.Internet(token: { try await psn.validAccessToken() }, duid: duid),
+                        game: asked, profile: chosen.profile, kind: kind)
             } catch {
+                if Task.isCancelled { return }
+                reaching = nil
                 status = error.localizedDescription
             }
         }
     }
 
-    func cancelWake() {
-        wakeTask?.cancel()
-        waking = nil
-        status = nil
-    }
-
     func connect(_ console: Console, settings: StreamSettings, internet: StreamSession.Internet? = nil,
                  game: String? = nil, profile: String? = nil, kind: StreamSession.Kind = .full) {
         // Whatever else was on its way stops here, and the controller is the game's.
-        opening = nil
-        wakeTask?.cancel()
-        waking = nil
+        dropPending()
         endSession()
         askingToLeave = false
         gamepad.dialogHandler = nil

@@ -99,16 +99,57 @@ import Testing
         #expect(Gamepad.stickDirection(x: 0.2, y: 0.1, last: .right) == nil)
     }
 
-    @MainActor @Test func circleClosesASheetAndNothingElseGetsThrough() {
+    @MainActor private func nav(_ tab: HomeTab = .play) -> HomeNav {
         let nav = HomeNav()
+        nav.inFront = { true }
+        nav.tab = tab
+        return nav
+    }
+
+    @MainActor @Test func circleClosesASheetAndNothingElseGetsThrough() {
+        let nav = nav()
         var closed = 0, pressed = 0
-        nav.onClose = { closed += 1 }
+        nav.onClose["home"] = { closed += 1 }
         nav.onButton[.play] = { _ in pressed += 1 }
         nav.covered = true
         nav.press(.cross); nav.press(.r1)
         #expect(closed == 0 && pressed == 0 && nav.tab == .play)
         nav.press(.circle)
-        // Without a running app in front there is nothing to check beyond this.
-        if NSApp?.isActive ?? true { #expect(closed == 1) }
+        #expect(closed == 1 && pressed == 0)
+    }
+
+    @MainActor @Test func firstPressInAListOnlyShowsWhereTheControllerIs() {
+        let nav = nav(.library)
+        var pressed: [PSButton] = []
+        nav.onButton[.library] = { pressed.append($0) }
+        nav.press(.cross)
+        #expect(pressed.isEmpty && nav.usingPad)
+        nav.press(.cross)
+        #expect(pressed == [.cross])
+        // On Jogar the main button is plain to see.
+        let play = self.nav()
+        play.onButton[.play] = { pressed.append($0) }
+        play.press(.cross)
+        #expect(pressed == [.cross, .cross])
+    }
+
+    @MainActor @Test func nothingHappensWithTheAppBehind() {
+        let nav = nav()
+        nav.inFront = { false }
+        nav.press(.r1)
+        #expect(nav.tab == .play && !nav.usingPad)
+    }
+
+    @Test func lookingForTheConsoleOnPSNCanBeCancelled() {
+        var w = PlayWorld()
+        let id = UUID()
+        w.consoles = [PlayConsole(id: id, name: "PS5")]
+        w.selected = id
+        w.link = .away
+        w.remotePlay = true
+        w.reaching = true
+        let d = PlayLogic.data(w)
+        #expect(d.buttons.map(\.action) == [.cancel] && d.busy)
+        #expect(d.status == "Procurando o PS5 na sua conta PSN…")
     }
 }

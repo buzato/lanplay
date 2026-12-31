@@ -135,20 +135,31 @@ final class HomeNav: ObservableObject {
     @Published var covered = false
     /// The category Ajustes should open at (SettingsCategory's raw value); the page clears it.
     @Published var settingsCategory: String?
-    /// What ○ does with a sheet over the page; the rest of the controller waits.
-    var onClose: (() -> Void)?
+    /// What ○ does with a sheet over the page, by who opens them; the rest of the controller waits.
+    var onClose: [String: () -> Void] = [:]
     /// Keyed by page, so a page leaving the screen cannot take the handler of the one arriving.
     var onButton: [HomeTab: (PSButton) -> Void] = [:]
 
-    func press(_ button: PSButton) {
+    /// The controller also reports with another app in front, or with the window closed.
+    var inFront: () -> Bool = {
         #if os(macOS)
-        guard NSApp?.isActive ?? true else { return }
+        return NSApp.map { $0.isActive && $0.mainWindow != nil } ?? true
+        #else
+        return true
         #endif
+    }
+
+    func press(_ button: PSButton) {
+        guard inFront() else { return }
         if covered {
-            if button == .circle { onClose?() }
+            if button == .circle { onClose.values.forEach { $0() } }
             return
         }
-        usingPad = true
+        if !usingPad {
+            usingPad = true
+            // Outside Jogar nothing showed where the controller was: the first press only shows it.
+            if tab != .play, ![.l1, .r1, .circle].contains(button) { return }
+        }
         switch button {
         case .l1: move(-1)
         case .r1: move(1)

@@ -134,8 +134,13 @@ final class Gamepad: ObservableObject {
     /// While set, controller presses answer an app dialog instead of reaching the console.
     /// Gets each newly pressed button; the console is sent an idle controller meanwhile.
     var dialogHandler: ((PSButton) -> Void)? {
-        didSet { if dialogHandler != nil { onChange?(Self.idle) } }
+        didSet {
+            stickSideways = false
+            if dialogHandler != nil { onChange?(Self.idle) }
+        }
     }
+    /// The left stick also goes left and right. Off in the quick menu, where they run the line: set it after the handler.
+    var stickSideways = false
     private var lastPhysical = Set<PSButton>()
     private var lastStick: PSButton?
 
@@ -163,7 +168,7 @@ final class Gamepad: ObservableObject {
         if let dialogHandler {
             // Only fresh presses count, so the ○ of PS + ○ that opened the dialog does not answer it.
             newlyPressed.sorted { $0.rawValue < $1.rawValue }.forEach(dialogHandler)
-            if let pushed { dialogHandler(pushed) }
+            if let pushed, stickSideways || pushed == .up || pushed == .down { dialogHandler(pushed) }
             return
         }
         let result = hotkeys.filter(physical, now: CACurrentMediaTime())

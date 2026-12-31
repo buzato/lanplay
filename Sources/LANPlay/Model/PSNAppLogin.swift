@@ -85,6 +85,8 @@ final class PSNAppSession: ObservableObject {
     /// PSN refused the stored login: it asks to sign in again.
     @Published private(set) var expired = false
     var isConnected: Bool { tokens != nil && !expired }
+    /// After signing in or out.
+    var onAccountChange: (() -> Void)?
 
     private let signIn: (String) async throws -> PSNAppLogin.Tokens
     private let renew: (PSNAppLogin.Tokens) async throws -> PSNAppLogin.Tokens
@@ -115,12 +117,14 @@ final class PSNAppSession: ObservableObject {
         let new = try await signIn(npsso)
         newLogin()
         store(new)
+        onAccountChange?()
     }
 
     func disconnect() {
         newLogin()
         tokens = nil
         forget()
+        onAccountChange?()
     }
 
     private func newLogin() {

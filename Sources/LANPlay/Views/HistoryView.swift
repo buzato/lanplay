@@ -37,8 +37,14 @@ struct SessionsPage: View {
             }
             PadHints(hints: [("↑ ↓", "Escolher"), ("← →", "Rolar"), ("○", "Voltar"), ("L1 R1", "Trocar de aba")])
         }
-        .onAppear { nav.onButton[.sessions] = { press($0) } }
-        .onDisappear { nav.onButton[.sessions] = nil }
+        .onAppear {
+            nav.onButton[.sessions] = { press($0) }
+            nav.onClose["sessions"] = { clearing = false }
+        }
+        .onDisappear {
+            nav.onButton[.sessions] = nil
+            nav.onClose["sessions"] = nil
+        }
         .onChange(of: selected) { _, _ in section = 0 }
         .onChange(of: clearing) { _, new in nav.covered = new }
         .alert("Apagar o histórico?", isPresented: $clearing) {
