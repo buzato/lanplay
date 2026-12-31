@@ -18,32 +18,47 @@ struct QuickMenuView: View {
     let selection: Int
     var onSelect: (Int) -> Void
 
+    @Environment(\.look) private var look
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.headline).padding(.bottom, 6)
+            Text(title).font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                .padding(.bottom, 6).padding(.horizontal, 4)
+                .accessibilityAddTraits(.isHeader)
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                let on = index == selection
                 Button { onSelect(index) } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: item.icon).frame(width: 22)
-                        Text(item.title)
+                        Image(systemName: item.icon).frame(width: 22).accessibilityHidden(true)
+                        Text(item.title).fontWeight(.medium)
                         Spacer(minLength: 16)
                         if let value = item.value {
-                            Text(value).foregroundStyle(index == selection ? .white.opacity(0.85) : .secondary)
+                            Text(value).foregroundStyle(on ? LookPalette.ink.opacity(0.8) : look.soft)
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(index == selection ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .foregroundStyle(index == selection ? .white : .primary)
+                    .background(on ? look.luzColor : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(on ? LookPalette.ink : .white)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Text("↑↓ escolhe · ✕ confirma · ○ fecha").font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+            HStack(spacing: 16) {
+                Text("↑ ↓ escolhe")
+                Text("✕ confirma")
+                Text("○ fecha")
+            }
+            .font(.system(size: 12)).foregroundStyle(look.soft)
+            .padding(.top, 6).padding(.horizontal, 4)
         }
-        .padding(18)
-        .frame(width: 380)
-        .background(StreamPanel.fill, in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .frame(width: 440)
+        // Solid, never a material (see StreamPanel): it sits on the video.
+        .background(look.baseColor.opacity(0.97), in: RoundedRectangle(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.14)) }
         .environment(\.colorScheme, .dark)
     }
 }
