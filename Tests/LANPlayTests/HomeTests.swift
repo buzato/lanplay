@@ -32,6 +32,7 @@ import Testing
         #expect(HomeView.relative(now.addingTimeInterval(-30), now: now) == "agora")
         #expect(HomeView.relative(now.addingTimeInterval(-600), now: now) == "há 10 min")
         #expect(HomeView.relative(now.addingTimeInterval(-86_400), now: now).hasPrefix("ontem, "))
+        #expect(HomeView.relative(now.addingTimeInterval(-40 * 86_400), now: now).contains(" de dez")) // Portuguese on any Mac
     }
 
     @Test func titleIDsGetTheirSuffix() {

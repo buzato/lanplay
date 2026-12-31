@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 
 // LANPlay's look, the same as on Windows: the chosen game's cover lights the whole window, its colours
@@ -139,7 +141,9 @@ final class HomeNav: ObservableObject {
     var onButton: [HomeTab: (PSButton) -> Void] = [:]
 
     func press(_ button: PSButton) {
+        #if os(macOS)
         guard NSApp?.isActive ?? true else { return }
+        #endif
         if covered {
             if button == .circle { onClose?() }
             return
@@ -234,7 +238,9 @@ struct LookButtonStyle: ButtonStyle {
                 .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.45)
                 .contentShape(Capsule())
                 .padRing(style.focused, radius: style.height / 2)
+                #if !os(tvOS)
                 .onHover { hover = $0 }
+                #endif
         }
     }
 }

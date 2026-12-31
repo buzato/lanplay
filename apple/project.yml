@@ -48,7 +48,7 @@ targetTemplates:
           - Views/NetworkSheets.swift
           - Views/HistoryView.swift
           - Views/LibraryView.swift
-          - Views/Look.swift
+          - Views/SonyLoginView.swift
           - Views/MappingSheet.swift
           - Stream/AWDLGuard.swift
           - Model/DiscordPresence.swift

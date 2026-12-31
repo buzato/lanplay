@@ -333,6 +333,11 @@ enum SessionText {
             : seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) s"
     }
 
+    /// "14:03", whatever language the Mac is in.
+    static func time(_ date: Date, calendar: Calendar = .current) -> String {
+        String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+    }
+
     /// "Hoje, 14:03", "Ontem, 22:10", "12 de set., 22:10".
     static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let locale = Locale(identifier: "pt_BR")

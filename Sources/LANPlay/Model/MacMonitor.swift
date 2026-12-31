@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import IOKit.ps
+#endif
 
 /// The Mac itself, for the status bar: battery (percent, charging, time left), CPU use, memory
 /// and the thermal state (macOS does not give apps the temperature; this is its own summary).
@@ -39,6 +41,7 @@ final class MacMonitor: ObservableObject {
 
     private func refresh() {
         var s = Sample()
+        #if os(macOS)
         // Battery (none on a desktop Mac).
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
@@ -53,6 +56,7 @@ final class MacMonitor: ObservableObject {
                 if let minutes, minutes > 0 { s.minutesLeft = minutes }
             }
         }
+        #endif
         // CPU: busy share of all cores since the last sample.
         var count: mach_msg_type_number_t = 0
         var cpuInfo: processor_info_array_t?

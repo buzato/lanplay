@@ -41,11 +41,8 @@ struct HomeView: View {
         let s = now.timeIntervalSince(date)
         if s < 90 { return "agora" }
         if s < 3600 { return "há \(Int(s / 60)) min" }
-        let cal = Calendar.current
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if cal.isDate(date, inSameDayAs: now) { return "hoje, \(time)" }
-        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(date, inSameDayAs: y) { return "ontem, \(time)" }
-        return "\(date.formatted(.dateTime.day().month(.abbreviated))), \(time)"
+        let when = SessionText.when(date, now: now)
+        return when.prefix(1).lowercased() + when.dropFirst()
     }
 
     static func batteryIcon(_ b: Gamepad.Battery) -> String {
@@ -96,6 +93,8 @@ struct HomeBar: View {
     var controller: String?
     var battery: Gamepad.Battery?
     var psn = false
+    /// The sign-in that lists and opens the games is no longer valid.
+    var psnExpired = false
     var onTestTriggers: () -> Void = {}
     @State private var aboutController = false
 
@@ -116,8 +115,8 @@ struct HomeBar: View {
             controllerChip
             if psn {
                 chip {
-                    Circle().fill(Color(red: 0.239, green: 0.863, blue: 0.518)).frame(width: 7, height: 7)
-                    Text("PSN conectada").fixedSize()
+                    Circle().fill(psnExpired ? Color.lookWarning : Color(red: 0.239, green: 0.863, blue: 0.518)).frame(width: 7, height: 7)
+                    Text(psnExpired ? "PSN vencida" : "PSN conectada").fixedSize()
                 }
             }
         }
@@ -241,7 +240,7 @@ private struct HomeShell: View {
         let cover = data.selectedGame.flatMap { data.covers[$0] }
         let consoleID = console?.id
         HomeFrame(art: cover, palette: palette,
-                  bar: HomeBar(controller: gamepadName, battery: battery, psn: psn.isLoggedIn || psnApp.isConnected,
+                  bar: HomeBar(controller: gamepadName, battery: battery, psn: psn.isLoggedIn || psnApp.isConnected || psnApp.expired, psnExpired: psnApp.expired,
                                onTestTriggers: onTestTriggers)) {
             switch nav.tab {
             case .play:

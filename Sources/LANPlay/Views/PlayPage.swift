@@ -193,7 +193,7 @@ enum PlayLogic {
         if waking { return "Acordando o \(ps). Costuma levar uns 20 segundos." }
         if open, link == .on {
             guard let since = console.openSince else { return "Aberto no \(ps)" }
-            return "Aberto no \(ps) desde \(since.formatted(date: .omitted, time: .shortened))"
+            return "Aberto no \(ps) desde \(SessionText.time(since))"
         }
         let before = game.map { played($0, now: now) } ?? ""
         // Picked by hand, but LANPlay cannot open it from here: say why.
@@ -505,7 +505,8 @@ struct PlayPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .overlay(alignment: .topLeading) { banners }
                 .padding(.horizontal, 48)
-                PadHints(hints: hints).frame(height: 44)
+                // Always there, so the page does not jump when the controller is picked up.
+                ZStack { PadHints(hints: hints) }.frame(height: 44)
             }
         }
         .overlay { if controller.menuOpen { menu } }
