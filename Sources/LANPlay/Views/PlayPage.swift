@@ -412,6 +412,8 @@ final class PlayController: ObservableObject {
             if action == .remove, !removing { removing = true; return }
             closeMenu()
         }
+        // A cover chosen with the mouse: ✕ must not still act on the one the controller was on.
+        if case .choose = action { focused = nil }
         if action == .menu { openMenu() } else { perform(action) }
     }
 

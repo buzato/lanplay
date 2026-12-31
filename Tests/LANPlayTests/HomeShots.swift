@@ -223,6 +223,27 @@ import Testing
         #expect(done == [.choose(Sample.ghost.titleID)])
     }
 
+    @Test func aCoverChosenWithTheMouseIsTheOneTheControllerOpens() {
+        let controller = PlayController()
+        var done: [PlayAction] = []
+        var w = Sample.world
+        controller.perform = { action in
+            done.append(action)
+            if case .choose(let id) = action { w.chosen = id; controller.data = PlayLogic.data(w) }
+        }
+        controller.data = PlayLogic.data(w)
+        controller.press(.down)
+        controller.press(.right)
+        let first = controller.data.selectedGame
+        #expect(controller.focus == first.map { .openShelf($0) })
+        let other = controller.data.shelf.last!.titleID
+        #expect(other != first)
+        controller.run(.choose(other))
+        controller.press(.cross)
+        #expect(controller.data.selectedGame == other)
+        #expect(done.last == controller.data.buttons.first?.action) // the main button, which is about that game
+    }
+
     @Test func theControllerWalksThePage() {
         var w = Sample.world
         w.open = Sample.gta

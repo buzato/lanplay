@@ -410,6 +410,7 @@ final class AppModel: ObservableObject {
     /// Stops whatever was on its way to a connection: a new request, a connection or "Cancelar"
     /// replaces it. A task clears its own mark before connecting, so it does not cancel itself.
     private func dropPending() {
+        if opening != nil || reaching != nil || waking != nil { status = nil } // it told about that one
         if opening != nil { openTask?.cancel() }
         opening = nil
         if reaching != nil { reachTask?.cancel() }
@@ -552,10 +553,11 @@ final class AppModel: ObservableObject {
                 leave(rest: true)
             } else {
                 // A short session without video, only to deliver the request.
-                restOnConnect = true
-                connectWhenReady(c, store: store, kind: .controllerOnly)
+                connectWhenReady(c, store: store, kind: .controllerOnly, rest: true)
             }
-        case .leave: endSession()
+        case .leave:
+            cancelConnect() // what is on its way too
+            endSession()
         case .clip: session?.saveClip()
         case .screenshot: session?.captureScreenshot()
         case .open: NSApp.activate(ignoringOtherApps: true)
@@ -563,6 +565,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Set by lanplay://repouso: as soon as the session is up, ask for rest mode and leave.
+    /// Belongs to that request: any other one clears it.
     private var restOnConnect = false
 
     // MARK: Discord
@@ -607,8 +610,10 @@ final class AppModel: ObservableObject {
     /// Connects, waking the console first when the network search sees it in rest mode.
     /// Also follows the console to a new IP if DHCP moved it. `asked` is the game PSN was just told to
     /// open: its profile is the one to use, whatever the console still says is open.
-    func connectWhenReady(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil) {
+    func connectWhenReady(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil,
+                          rest: Bool = false) {
         dropPending()
+        restOnConnect = rest
         var console = console
         if let found = discovery.match(console), found.address != console.host,
            let i = store.consoles.firstIndex(where: { $0.id == console.id }) {
@@ -625,7 +630,7 @@ final class AppModel: ObservableObject {
             return
         }
         if discovery.match(console) == nil, psn.isLoggedIn {
-            connectOverInternet(console, store: store, kind: kind, asked: asked)
+            connectOverInternet(console, store: store, kind: kind, asked: asked, rest: rest)
             return
         }
         guard discovery.match(console)?.state == .standby else {
@@ -673,8 +678,10 @@ final class AppModel: ObservableObject {
 
     /// Reaches the console through PSN (away from home, or when the LAN search cannot see it).
     /// The console must be on or in rest mode with "stay connected to the internet" enabled.
-    func connectOverInternet(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil) {
+    func connectOverInternet(_ console: Console, store: Store, kind: StreamSession.Kind = .full, asked: String? = nil,
+                             rest: Bool = false) {
         dropPending()
+        restOnConnect = rest
         reaching = console.id
         status = "Procurando \(console.nickname) na sua conta PSN…"
         reachTask = Task {

@@ -289,6 +289,7 @@ private struct HomeShell: View {
         // A game that has just opened on the console takes the screen.
         .onChange(of: openHere) { old, new in if old.console == new.console, new.title != nil { chosen = nil } }
         .onChange(of: model.waking) { _, id in if let id { select(id) } }
+        .onChange(of: model.reaching) { _, id in if let id { select(id) } }
         .onChange(of: sheet != nil) { _, open in nav.covered = open }
         .sheet(item: $sheet, content: sheetView)
     }
