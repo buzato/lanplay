@@ -46,6 +46,13 @@ typedef enum {
 	LP_CODEC_H265_HDR = 2,   // PS5 only: 10-bit HEVC with HDR10 signalling
 } LPCodec;
 
+/// Lets another thread interrupt lp_session_start while it opens the path through PSN (tens of seconds).
+/// Free it only after lp_session_start returned.
+typedef struct LPCancel LPCancel;
+LPCancel *lp_cancel_new(void);
+void lp_cancel(LPCancel *c);
+void lp_cancel_free(LPCancel *c);
+
 typedef struct {
 	const char *host;
 	bool ps5;
@@ -63,6 +70,7 @@ typedef struct {
 	uint8_t psn_duid[32];
 	// 0 = everything; 1 = no audio; 2 = no video (controller or voice only); 3 = neither.
 	int disable_av;
+	LPCancel *cancel;         // optional
 } LPConnectConfig;
 
 typedef struct LPSession LPSession;
@@ -158,6 +166,8 @@ typedef struct LPDiscovery LPDiscovery;
 
 /// Broadcasts a search every 500 ms on every IPv4 network the Mac is on.
 LPDiscovery *lp_discovery_start(LPDiscoveryCb cb, void *ctx);
+/// Also asks each address in `known` (IPv4 text; copied), e.g. the paired consoles.
+LPDiscovery *lp_discovery_start_known(LPDiscoveryCb cb, void *ctx, const char *const *known, size_t known_count);
 void lp_discovery_free(LPDiscovery *d);
 
 // MARK: - PSN (internet play)

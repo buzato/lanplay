@@ -25,6 +25,7 @@
 #ifdef _WIN32 // LANPlay for Windows (mingw-w64): Winsock instead of the BSD headers
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #ifndef LP_NO_UDPSTAT
 #define LP_NO_UDPSTAT // no kernel UDP counters to read
 #endif
@@ -50,6 +51,67 @@
 static pthread_once_t lib_once = PTHREAD_ONCE_INIT;
 static void lib_init_once(void) { chiaki_lib_init(); }
 void lp_init(void) { pthread_once(&lib_once, lib_init_once); }
+
+// MARK: - Giving up while connecting
+
+struct LPCancel {
+	pthread_mutex_t lock;
+	bool canceled;
+	ChiakiHolepunchSession hp; // while lp_session_start is opening the path through PSN
+};
+
+LPCancel *lp_cancel_new(void)
+{
+	LPCancel *c = calloc(1, sizeof(LPCancel));
+	if(c)
+		pthread_mutex_init(&c->lock, NULL);
+	return c;
+}
+
+void lp_cancel(LPCancel *c)
+{
+	if(!c)
+		return;
+	pthread_mutex_lock(&c->lock);
+	c->canceled = true;
+#ifndef LP_NO_REMOTE
+	if(c->hp)
+		chiaki_holepunch_main_thread_cancel(c->hp, false); // false: the PSN socket stays up to delete the session there
+#endif
+	pthread_mutex_unlock(&c->lock);
+}
+
+void lp_cancel_free(LPCancel *c)
+{
+	if(!c)
+		return;
+	pthread_mutex_destroy(&c->lock);
+	free(c);
+}
+
+#ifndef LP_NO_REMOTE
+/// Sets (or clears) the PSN session `lp_cancel` interrupts. Returns whether it was already canceled.
+static bool cancel_watch(LPCancel *c, ChiakiHolepunchSession hp)
+{
+	if(!c)
+		return false;
+	pthread_mutex_lock(&c->lock);
+	c->hp = hp;
+	bool canceled = c->canceled;
+	pthread_mutex_unlock(&c->lock);
+	return canceled;
+}
+
+static bool cancel_requested(LPCancel *c)
+{
+	if(!c)
+		return false;
+	pthread_mutex_lock(&c->lock);
+	bool canceled = c->canceled;
+	pthread_mutex_unlock(&c->lock);
+	return canceled;
+}
+#endif
 
 // MARK: - Session
 
@@ -228,15 +290,23 @@ LPSession *lp_session_start(const LPConnectConfig *cfg, LPCallbacks cb, void *ct
 			free(s);
 			return NULL;
 		}
-		chiaki_holepunch_upnp_discover(hp); // optional: opens a port on the router when UPnP is on
-		ChiakiErrorCode hr = chiaki_holepunch_session_create(hp);
+		// Between the steps too: libchiaki notices a cancel only at some points of each one.
+		LPCancel *cancel = cfg->cancel;
+		ChiakiErrorCode hr = cancel_watch(cancel, hp) ? CHIAKI_ERR_CANCELED : CHIAKI_ERR_SUCCESS;
 		if(hr == CHIAKI_ERR_SUCCESS)
-			hr = holepunch_session_create_offer(hp);
+			chiaki_holepunch_upnp_discover(hp); // optional: opens a port on the router when UPnP is on
 		if(hr == CHIAKI_ERR_SUCCESS)
-			hr = chiaki_holepunch_session_start(hp, cfg->psn_duid,
+			hr = cancel_requested(cancel) ? CHIAKI_ERR_CANCELED : chiaki_holepunch_session_create(hp);
+		if(hr == CHIAKI_ERR_SUCCESS)
+			hr = cancel_requested(cancel) ? CHIAKI_ERR_CANCELED : holepunch_session_create_offer(hp);
+		if(hr == CHIAKI_ERR_SUCCESS)
+			hr = cancel_requested(cancel) ? CHIAKI_ERR_CANCELED : chiaki_holepunch_session_start(hp, cfg->psn_duid,
 				cfg->ps5 ? CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5 : CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS4);
 		if(hr == CHIAKI_ERR_SUCCESS)
-			hr = chiaki_holepunch_session_punch_hole(hp, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL);
+			hr = cancel_requested(cancel) ? CHIAKI_ERR_CANCELED : chiaki_holepunch_session_punch_hole(hp, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL);
+		// From here on `hp` is freed below or belongs to the session: lp_cancel must not touch it.
+		if(cancel_watch(cancel, NULL) && hr == CHIAKI_ERR_SUCCESS)
+			hr = CHIAKI_ERR_CANCELED;
 		if(hr != CHIAKI_ERR_SUCCESS)
 		{
 			snprintf(err, err_len, "Não foi possível alcançar o console pela internet: %s", chiaki_error_string(hr));
@@ -555,7 +625,51 @@ static void discovery_cb(ChiakiDiscoveryHost *hosts, size_t count, void *user)
 	d->cb(d->ctx, out, n);
 }
 
+#ifdef _WIN32
+/// The directed broadcast address of every IPv4 network this PC is on.
+static size_t windows_broadcasts(struct sockaddr_storage *out, size_t max)
+{
+	ULONG size = 16 * 1024;
+	IP_ADAPTER_ADDRESSES *list = NULL;
+	ULONG r = ERROR_BUFFER_OVERFLOW;
+	for(int i = 0; i < 4 && r == ERROR_BUFFER_OVERFLOW; i++) // the list can grow between two calls
+	{
+		free(list);
+		list = malloc(size);
+		if(!list)
+			return 0;
+		r = GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, list, &size);
+	}
+	size_t count = 0;
+	for(IP_ADAPTER_ADDRESSES *a = r == NO_ERROR ? list : NULL; a && count < max; a = a->Next)
+	{
+		if(a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+			continue;
+		for(IP_ADAPTER_UNICAST_ADDRESS *u = a->FirstUnicastAddress; u && count < max; u = u->Next)
+		{
+			if(!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET
+				|| u->OnLinkPrefixLength == 0 || u->OnLinkPrefixLength > 30)
+				continue;
+			uint32_t address = ntohl(((struct sockaddr_in *)u->Address.lpSockaddr)->sin_addr.s_addr);
+			struct sockaddr_in b;
+			memset(&b, 0, sizeof(b));
+			b.sin_family = AF_INET;
+			b.sin_addr.s_addr = htonl(address | (0xffffffffu >> u->OnLinkPrefixLength));
+			memset(&out[count], 0, sizeof(out[count]));
+			memcpy(&out[count++], &b, sizeof(b));
+		}
+	}
+	free(list);
+	return count;
+}
+#endif
+
 LPDiscovery *lp_discovery_start(LPDiscoveryCb cb, void *ctx)
+{
+	return lp_discovery_start_known(cb, ctx, NULL, 0);
+}
+
+LPDiscovery *lp_discovery_start_known(LPDiscoveryCb cb, void *ctx, const char *const *known, size_t known_count)
 {
 	lp_init();
 	LPDiscovery *d = calloc(1, sizeof(LPDiscovery));
@@ -584,9 +698,13 @@ LPDiscovery *lp_discovery_start(LPDiscoveryCb cb, void *ctx)
 	options.send_addr_size = sizeof(all);
 
 	// Also the directed broadcast of each network (e.g. 192.168.1.255), which routers forward more reliably.
+	// Windows sends 255.255.255.255 through one network only, the one with the lowest metric: with a cable to
+	// another computer plugged in, the console on the Wi-Fi never heard it.
 	struct sockaddr_storage broadcasts[16];
 	size_t broadcast_count = 0;
-#ifndef _WIN32 // Windows: the 255.255.255.255 broadcast alone
+#ifdef _WIN32
+	broadcast_count = windows_broadcasts(broadcasts, 12); // the rest for the paired consoles
+#else
 	struct ifaddrs *list = NULL;
 	if(getifaddrs(&list) == 0)
 	{
@@ -604,6 +722,17 @@ LPDiscovery *lp_discovery_start(LPDiscoveryCb cb, void *ctx)
 		freeifaddrs(list);
 	}
 #endif
+	// And the consoles already paired, each at its last address: a console in rest mode on Wi-Fi misses
+	// many broadcasts, and answers a packet of its own far more often.
+	for(size_t i = 0; known && i < known_count && broadcast_count < 16; i++)
+	{
+		struct sockaddr_in k = {0};
+		k.sin_family = AF_INET;
+		if(!known[i] || inet_pton(AF_INET, known[i], &k.sin_addr) != 1)
+			continue; // a host name
+		memset(&broadcasts[broadcast_count], 0, sizeof(struct sockaddr_storage));
+		memcpy(&broadcasts[broadcast_count++], &k, sizeof(k));
+	}
 	options.broadcast_addrs = broadcast_count ? broadcasts : NULL;
 	options.broadcast_num = broadcast_count;
 

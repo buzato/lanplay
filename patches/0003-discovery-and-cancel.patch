@@ -1,0 +1,86 @@
+diff --git a/lib/src/discovery.c b/lib/src/discovery.c
+index c699b1a..52991a7 100644
+--- a/lib/src/discovery.c
++++ b/lib/src/discovery.c
+@@ -317,6 +317,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_discovery_thread_stop(ChiakiDiscoveryThread
+ 	ChiakiErrorCode err = chiaki_thread_join(&thread->thread, NULL);
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 		return err;
++#ifdef _WIN32
++	CloseHandle(thread->thread.thread); // LANPlay: the search is started again and again while no console answers
++#endif
+ 
+ 	chiaki_stop_pipe_fini(&thread->stop_pipe);
+ 	return CHIAKI_ERR_SUCCESS;
+@@ -345,6 +348,13 @@ static void *discovery_thread_func(void *user)
+ 		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, &client_addr, &client_addr_size);
+ 		if(n < 0)
+ 		{
++#ifdef _WIN32
++			// LANPlay: Windows reports here that an earlier packet found a closed port (a PS5 does not listen
++			// on the PS4's) or that an answer was too long. The socket still works.
++			int wsa = WSAGetLastError();
++			if(wsa == WSAECONNRESET || wsa == WSAENETRESET || wsa == WSAEMSGSIZE)
++				continue;
++#endif
+ 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
+ 			break;
+ 		}
+@@ -399,6 +409,13 @@ static void *discovery_thread_func_oneshot(void *user)
+ 		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, &client_addr, &client_addr_size);
+ 		if(n < 0)
+ 		{
++#ifdef _WIN32
++			// LANPlay: Windows reports here that an earlier packet found a closed port (a PS5 does not listen
++			// on the PS4's) or that an answer was too long. The socket still works.
++			int wsa = WSAGetLastError();
++			if(wsa == WSAECONNRESET || wsa == WSAENETRESET || wsa == WSAEMSGSIZE)
++				continue;
++#endif
+ 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
+ 			break;
+ 		}
+diff --git a/lib/src/discoveryservice.c b/lib/src/discoveryservice.c
+index d134ade..0224fde 100644
+--- a/lib/src/discoveryservice.c
++++ b/lib/src/discoveryservice.c
+@@ -111,6 +111,9 @@ CHIAKI_EXPORT void chiaki_discovery_service_fini(ChiakiDiscoveryService *service
+ {
+ 	chiaki_bool_pred_cond_signal(&service->stop_cond);
+ 	chiaki_thread_join(&service->thread, NULL);
++#ifdef _WIN32
++	CloseHandle(service->thread.thread); // LANPlay: see chiaki_discovery_thread_stop
++#endif
+ 	chiaki_bool_pred_cond_fini(&service->stop_cond);
+ 	chiaki_discovery_fini(&service->discovery);
+ 	chiaki_mutex_fini(&service->state_mutex);
+diff --git a/lib/src/remote/holepunch.c b/lib/src/remote/holepunch.c
+index a33d4e7..882e076 100644
+--- a/lib/src/remote/holepunch.c
++++ b/lib/src/remote/holepunch.c
+@@ -1084,6 +1084,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_create(Session* session)
+             chiaki_mutex_unlock(&session->stop_mutex);
+             CHIAKI_LOGI(session->log, "chiaki_holepunch_session_create: canceled");
+             err = CHIAKI_ERR_CANCELED;
++            chiaki_mutex_unlock(&session->state_mutex); // LANPlay: the clean-up that follows needs it
+             return err;
+         }
+         chiaki_mutex_unlock(&session->stop_mutex);
+@@ -1261,6 +1262,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
+             chiaki_mutex_unlock(&session->stop_mutex);
+             CHIAKI_LOGI(session->log, "chiaki_holepunch_session_start: canceled");
+             err = CHIAKI_ERR_CANCELED;
++            chiaki_mutex_unlock(&session->state_mutex); // LANPlay: the clean-up that follows needs it
+             return err;
+         }
+         chiaki_mutex_unlock(&session->stop_mutex);
+@@ -1268,7 +1270,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
+         finished = (session->state & SESSION_STATE_CONSOLE_JOINED) &&
+                    (session->state & SESSION_STATE_CUSTOMDATA1_RECEIVED);
+         log_session_state(session);
+-        chiaki_mutex_unlock(&session->state_mutex);
++        if(!finished) // LANPlay: unlocked once, after the loop
++            chiaki_mutex_unlock(&session->state_mutex);
+     }
+     chiaki_mutex_unlock(&session->state_mutex);
+     return err;
