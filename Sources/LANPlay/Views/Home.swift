@@ -2,7 +2,7 @@ import AppKit
 import CoreWLAN
 import SwiftUI
 
-/// Colours of the home screen (dark, with PlayStation blue).
+/// The old home screen's colours (the new look takes its colours from Look.swift).
 enum HomeStyle {
     static let background = Color(red: 0.059, green: 0.067, blue: 0.082)   // #0f1115
     static let card = Color(red: 0.090, green: 0.102, blue: 0.125)         // #171a20
@@ -16,530 +16,38 @@ enum HomeStyle {
     static let rest = Color(red: 1, green: 0.710, blue: 0.278)
 }
 
-/// The home screen: one big card per paired console showing what it is doing (the game open,
-/// with its cover; resting; not on this network), then the last session, the network and the
-/// controller. With nothing paired, a welcome with the pairing steps and the consoles found.
+/// The home screen: the frame with the tabs (Jogar, Biblioteca, Sessões, Ajustes), lit by the chosen
+/// game's cover. With nothing paired, Jogar shows the welcome with the pairing steps and the consoles found.
 struct HomeView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var discovery: ConsoleDiscovery
     @EnvironmentObject var psn: PSNSession
-    @ObservedObject var art = GameArt.shared
-    @ObservedObject var history = SessionHistory.shared
-    @ObservedObject var updater = AppUpdater.shared
     var gamepadName: String?
     var battery: Gamepad.Battery?
     var onTestTriggers: () -> Void = {}
     var onConnect: (Console) -> Void
 
-    @State private var adding = false
-    @State private var pairHost = ""
-    @State private var pairPS5 = true
-    @State private var editing: Console?
-    @State private var testing: Console?
-    @State private var awayAccess: Console?
-    @State private var showingHistory = false
-    @State private var showingLibrary = false
-    @State private var showingSettings = false
-    @State private var message: String?
-    @StateObject private var glance = NetworkGlance()
+    @StateObject private var nav = HomeNav()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                if case let .ready(version, notes) = updater.state {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("LANPlay \(version) está pronto para instalar").font(.callout.weight(.semibold))
-                            if !notes.isEmpty { Text(notes).font(.caption).foregroundStyle(HomeStyle.secondaryText) }
-                        }
-                        Spacer()
-                        Button("Atualizar agora") { updater.installNow() }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.green.opacity(0.12)))
-                }
-                if store.consoles.isEmpty {
-                    WelcomeCard(onPair: { pair(host: "", ps5: true) }, onPS4: { pair(host: "", ps5: false) })
-                    foundOnNetwork(always: true)
-                } else {
-                    ForEach(store.consoles) { console in hero(console) }
-                    if let first = store.consoles.first { tiles(first) }
-                    foundOnNetwork(always: false)
-                    if let status = model.status ?? message {
-                        Text(status).font(.callout).foregroundStyle(HomeStyle.secondaryText)
-                    }
-                    footer
-                }
+        HomeShell(psnApp: model.psnApp, library: model.library, gamepadName: gamepadName, battery: battery,
+                  onTestTriggers: onTestTriggers, onConnect: onConnect)
+            .environmentObject(nav)
+            .frame(minWidth: 1000, minHeight: 720)
+            // The controller drives the screen while it is up.
+            .onAppear {
+                guard model.session == nil else { return }
+                model.gamepad.dialogHandler = { [weak nav] button in nav?.press(button) }
             }
-            .padding(.horizontal, 48)
-            .padding(.top, 12)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 1400)
-            .frame(maxWidth: .infinity)
-        }
-        .background(HomeStyle.background)
-        .foregroundStyle(Color(white: 0.95))
-        .preferredColorScheme(.dark)
-        .frame(minWidth: 1000, minHeight: 720)
-        .onAppear { glance.watch(store.consoles.first) }
-        .onChange(of: store.consoles.first?.host) { _, _ in glance.watch(store.consoles.first) }
-        .onDisappear { glance.watch(nil) }
-        .sheet(item: $testing) { NetworkTestSheet(console: $0) }
-        .sheet(item: $awayAccess) { AwayAccessSheet(console: $0) }
-        .sheet(item: $editing) { console in
-            ConsoleSettingsSheet(console: console, initial: console.settings ?? store.settings) { new in
-                update(console) { $0.settings = new }
+            .onDisappear {
+                // A session's own question or menu may already hold the controller: leave it there.
+                if model.quickMenuSelection == nil, !model.askingToLeave { model.gamepad.dialogHandler = nil }
             }
-        }
-        .sheet(isPresented: $adding) {
-            PairSheet(initialHost: pairHost, initialPS5: pairPS5) { console in
-                store.consoles.append(console)
-                adding = false
-            }
-            .environmentObject(store)
-            .environmentObject(psn)
-            .environmentObject(model)
-        }
-        .sheet(isPresented: $showingHistory) { HistorySheet() }
-        .sheet(isPresented: $showingLibrary) {
-            LibrarySheet { console, game in
-                guard console.ps5, model.psnApp.isConnected,
-                      model.presence.map({ $0.titleID.hasPrefix(game.titleID.prefix(9)) }) != true else {
-                    onConnect(console) // a PS4, or the game is already open
-                    return
-                }
-                message = "Abrindo \(game.name) no \(console.nickname)…"
-                Task {
-                    var connected = false
-                    do {
-                        try await PSNLibrary.launch(titleID: game.titleID, console: console.nickname,
-                                                    token: try await model.psnApp.validToken()) {
-                            connected = true
-                            onConnect(console)
-                        }
-                    } catch {
-                        message = error.localizedDescription
-                        SessionLog.shared.write("Abrir jogo: \(error.localizedDescription)")
-                    }
-                    if !connected { onConnect(console) }
-                }
-            }
-            .environmentObject(store).environmentObject(model).environmentObject(psn)
-        }
-        .sheet(isPresented: $showingSettings) {
-            SettingsWindow().environmentObject(store).environmentObject(psn).environmentObject(model)
-        }
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Text("LANPlay").font(.system(size: 30, weight: .bold)).kerning(-0.5)
-            Spacer()
-            if let gamepadName {
-                chip {
-                    Image(systemName: "gamecontroller")
-                    Text(battery.map { "\(Self.shortName(gamepadName)) · \($0.label)" } ?? Self.shortName(gamepadName))
-                }
-                .foregroundStyle(battery?.low == true ? Color.red : HomeStyle.secondaryText)
-            } else {
-                chip { Image(systemName: "gamecontroller"); Text("Nenhum controle") }.foregroundStyle(HomeStyle.label)
-            }
-            if psn.isLoggedIn {
-                chip { Circle().fill(HomeStyle.on).frame(width: 8, height: 8); Text("PSN conectada") }
-                    .foregroundStyle(HomeStyle.secondaryText)
-            }
-        }
-    }
-
-    private func chip<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        HStack(spacing: 8, content: content)
-            .font(.system(size: 13))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(HomeStyle.chip, in: Capsule())
     }
 
     static func shortName(_ vendor: String) -> String {
         vendor.contains("DualSense") ? "DualSense" : vendor.contains("DUALSHOCK") ? "DualShock 4" : vendor
-    }
-
-    // MARK: Console card
-
-    @ViewBuilder private func hero(_ console: Console) -> some View {
-        let live = discovery.match(console)
-        let running = model.runningGame(for: console, live: live)
-        let titleID = running?.titleID ?? ""
-        let playing = running != nil
-        let cover = playing ? art.cover(for: titleID) : nil
-        let gameName = running?.name
-
-        // The content sets the card's size; the (square, blurred) cover only paints behind it.
-        // As a ZStack sibling the cover took over the height and pushed the rest off screen.
-        HStack(alignment: .center, spacing: 40) {
-                heroArt(console: console, state: live?.state, playing: playing, cover: cover, gameName: gameName)
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 10) {
-                        statePill(live?.state, playing: playing, waking: model.waking == console.id)
-                        Text(consoleLine(console, live)).font(.system(size: 13)).foregroundStyle(HomeStyle.secondaryText)
-                    }
-                    Text(gameName ?? console.nickname)
-                        .font(.system(size: 46, weight: .heavy)).kerning(-1).lineLimit(2).minimumScaleFactor(0.6)
-                    subtitle(console, live: live, playing: playing)
-                    profileChips(console, game: gameName)
-                    actions(console, live: live)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(44)
-        .frame(maxWidth: .infinity, minHeight: 400, alignment: .leading)
-        .background { heroBackground(state: live?.state, playing: playing, cover: cover) }
-        .clipShape(RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(playing && cover == nil ? .clear : HomeStyle.border.opacity(0.6)))
-    }
-
-    @ViewBuilder private func heroBackground(state: FoundConsole.State?, playing: Bool, cover: CGImage?) -> some View {
-        if let cover {
-            ZStack {
-                Image(decorative: cover, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .blur(radius: 50).scaleEffect(1.3).opacity(0.9)
-                    .clipped()
-                LinearGradient(colors: [Color.black.opacity(0.92), Color.black.opacity(0.78), Color.black.opacity(0.4)],
-                               startPoint: .leading, endPoint: .trailing)
-            }
-        } else if playing {
-            ZStack(alignment: .topTrailing) {
-                HomeStyle.navy
-                Circle().stroke(.white.opacity(0.07), lineWidth: 2).frame(width: 420).offset(x: 60, y: -80)
-            }
-        } else {
-            Color(red: 0.082, green: 0.094, blue: 0.118)
-        }
-    }
-
-    @ViewBuilder private func heroArt(console: Console, state: FoundConsole.State?, playing: Bool,
-                                      cover: CGImage?, gameName: String?) -> some View {
-        Group {
-            if let cover {
-                Image(decorative: cover, scale: 1).resizable().aspectRatio(contentMode: .fill)
-            } else if playing, let gameName {
-                // No cover anywhere: a card with the game's name.
-                VStack(alignment: .leading) {
-                    Text(console.ps5 ? "PS5" : "PS4").font(.system(size: 12, weight: .bold)).kerning(1.2).opacity(0.85)
-                    Spacer()
-                    Text(gameName).font(.system(size: 28, weight: .heavy)).lineLimit(5).minimumScaleFactor(0.6)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .background(HomeStyle.blue)
-            } else {
-                VStack(spacing: 14) {
-                    Image(systemName: state == .standby ? "moon" : state == .on ? "playstation.logo" : "wifi.slash")
-                        .font(.system(size: 54, weight: .light))
-                    Text(state == .standby ? "Em repouso" : state == .on ? "Tela inicial" : "Fora desta rede")
-                        .font(.system(size: 14))
-                }
-                .foregroundStyle(HomeStyle.label)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(red: 0.11, green: 0.125, blue: 0.16))
-            }
-        }
-        .frame(width: 252, height: 316)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.5), radius: 30, y: 20)
-    }
-
-    private func statePill(_ state: FoundConsole.State?, playing: Bool, waking: Bool) -> some View {
-        let (text, color): (String, Color)
-        if waking {
-            (text, color) = ("Acordando…", HomeStyle.rest)
-        } else if playing {
-            (text, color) = ("Jogando agora", HomeStyle.on)
-        } else {
-            (text, color) = switch state {
-            case .on?: ("Ligado", HomeStyle.on)
-            case .standby?: ("Em repouso", HomeStyle.rest)
-            case .unknown?: ("Respondendo", HomeStyle.rest)
-            case nil: ("Não encontrado nesta rede", HomeStyle.label)
-            }
-        }
-        return HStack(spacing: 7) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(text).font(.system(size: 13, weight: .semibold))
-        }
-        .foregroundStyle(color)
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(color.opacity(0.16), in: Capsule())
-    }
-
-    private func consoleLine(_ console: Console, _ live: FoundConsole?) -> String {
-        var parts = [console.nickname]
-        if let v = live?.systemVersion, !v.isEmpty { parts.append("sistema \(FoundConsole.readableVersion(v))") }
-        parts.append(live?.address ?? console.host)
-        return parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder private func subtitle(_ console: Console, live: FoundConsole?, playing: Bool) -> some View {
-        let seen = console.lastGame
-        if playing, let seen, let running = model.runningGame(for: console, live: live),
-           GameArt.normalized(seen.titleID) == GameArt.normalized(running.titleID) {
-            Text("Aberto desde as \(seen.firstSeen.formatted(date: .omitted, time: .shortened)) · \(running.titleID)")
-                .font(.system(size: 15)).foregroundStyle(HomeStyle.secondaryText)
-        } else if !playing, let seen {
-            HStack(spacing: 12) {
-                Group {
-                    if let cover = art.cover(for: seen.titleID) {
-                        Image(decorative: cover, scale: 1).resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        HomeStyle.blue
-                    }
-                }
-                .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Último jogo").font(.system(size: 13)).foregroundStyle(HomeStyle.label)
-                    Text("\(seen.name) · \(Self.relative(seen.lastSeen))").font(.system(size: 16, weight: .semibold))
-                }
-            }
-        } else if live?.state == .on {
-            Text("Na tela inicial do \(console.ps5 ? "PS5" : "PS4")").font(.system(size: 15)).foregroundStyle(HomeStyle.secondaryText)
-        } else if live == nil {
-            Text(psn.isLoggedIn || console.externalHost != nil
-                 ? "Fora de casa? Conectar vai pela internet."
-                 : "Ligue o console ou entre na PSN para jogar de fora de casa.")
-                .font(.system(size: 15)).foregroundStyle(HomeStyle.secondaryText)
-        }
-    }
-
-    @ViewBuilder private func profileChips(_ console: Console, game: String?) -> some View {
-        let profile = game.flatMap { store.gameProfiles[$0] }
-        let s = profile ?? console.settings
-        if let s {
-            HStack(spacing: 10) {
-                tag(profile != nil ? "Perfil do jogo" : "Configurações deste console")
-                if s.interpolation { tag("Interpolação ligada") }
-                tag(s.hevc && s.hdr ? "HDR" : "SDR")
-                tag(s.pacing == .smooth ? "Ritmo suave" : "Ritmo imediato")
-                tag("\(s.bitrateKbps / 1000) Mbps")
-            }
-        }
-    }
-
-    private func tag(_ text: String) -> some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(HomeStyle.secondaryText)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    @ViewBuilder private func actions(_ console: Console, live: FoundConsole?) -> some View {
-        HStack(spacing: 12) {
-            if model.waking == console.id {
-                ProgressView().controlSize(.small)
-                secondaryButton("Cancelar") { model.cancelWake() }
-            } else {
-                let title = live?.state == .standby ? "Acordar e jogar"
-                    : model.runningGame(for: console, live: live) != nil ? "Continuar jogando"
-                    : live == nil && (psn.isLoggedIn || console.externalHost != nil) ? "Conectar pela internet" : "Jogar"
-                Button { onConnect(console) } label: {
-                    Label(title, systemImage: live?.state == .standby ? "power" : "play.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .padding(.horizontal, 26).frame(height: 52)
-                        .background(HomeStyle.blue, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(console.id == store.consoles.first?.id ? .defaultAction : nil)
-                if live?.state == .standby {
-                    secondaryButton("Só acordar") { wake(console) }
-                } else {
-                    secondaryButton("Só controle") { model.connectWhenReady(console, store: store, kind: .controllerOnly) }
-                    secondaryButton("Só voz") { model.connectWhenReady(console, store: store, kind: .voiceOnly) }
-                }
-                consoleMenu(console)
-            }
-        }
-        .padding(.top, 6)
-    }
-
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 15, weight: .semibold))
-                .padding(.horizontal, 20).frame(height: 52)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.22)))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func consoleMenu(_ console: Console) -> some View {
-        Menu {
-            Button(console.settings == nil ? "Configurações só deste console…" : "Configurações deste console…") { editing = console }
-            if console.settings != nil {
-                Button("Voltar às configurações gerais") { update(console) { $0.settings = nil } }
-            }
-            Button("Conectar pela internet") { model.connectOverInternet(console, store: store) }.disabled(!psn.isLoggedIn)
-            Button("Acordar") { wake(console) }
-            Divider()
-            Button("Testar a rede…") { testing = console }
-            Button("Acesso fora de casa…") { awayAccess = console }
-            Toggle("Conectar ao abrir o LANPlay", isOn: Binding(
-                get: { store.autoConnectID == console.id },
-                set: { store.autoConnectID = $0 ? console.id : nil }))
-            Divider()
-            Button("Remover", role: .destructive) { store.consoles.removeAll { $0.id == console.id } }
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
-                .frame(width: 52, height: 52)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.22)))
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("Mais opções")
-    }
-
-    // MARK: Tiles
-
-    private func tiles(_ console: Console) -> some View {
-        let last = history.records.first { $0.console == console.nickname }
-        return HStack(alignment: .top, spacing: 18) {
-            tile("Última sessão",
-                 last.map { "\(Self.relative($0.start)) · \(HistorySheet.duration($0.seconds))" } ?? "Nenhuma ainda",
-                 last.map { String(format: "Latência %.1f ms · perda %.2g %% · %.0f Mbps", $0.avgRttMs, $0.avgLossPct, $0.avgBitrateMbps) }
-                    ?? "Aparece aqui depois do primeiro jogo")
-            tile("Rede agora", glance.headline, glance.detail)
-            VStack(alignment: .leading, spacing: 8) {
-                tileLabel("Controle")
-                Text(gamepadName.map { "\(Self.shortName($0))\(battery.map { " · \($0.label)" } ?? "")" } ?? "Nenhum controle")
-                    .font(.system(size: 20, weight: .bold))
-                HStack {
-                    Text(gamepadName == nil ? "Ligue o controle pelo Bluetooth ou cabo" : "Vibração fina: ligue o cabo USB")
-                        .font(.system(size: 14)).foregroundStyle(HomeStyle.secondaryText)
-                    Spacer()
-                    if gamepadName?.contains("DualSense") == true {
-                        Button("Testar gatilhos", action: onTestTriggers).controlSize(.small)
-                            .help("Por 5 segundos: R2 fica duro como um gatilho de arma e L2 vibra")
-                    }
-                }
-            }
-            .padding(.horizontal, 22).padding(.vertical, 20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
-        }
-    }
-
-    private func tile(_ label: String, _ value: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            tileLabel(label)
-            Text(value).font(.system(size: 20, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
-            Text(detail).font(.system(size: 14)).foregroundStyle(HomeStyle.secondaryText).lineLimit(2)
-        }
-        .padding(.horizontal, 22).padding(.vertical, 20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private func tileLabel(_ text: String) -> some View {
-        Text(text.uppercased()).font(.system(size: 12, weight: .semibold)).kerning(0.6).foregroundStyle(HomeStyle.label)
-    }
-
-    // MARK: Found on the network
-
-    @ViewBuilder private func foundOnNetwork(always: Bool) -> some View {
-        let unpaired = discovery.unpaired(store.consoles)
-        if always || !unpaired.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    tileLabel("Encontrados na sua rede")
-                    ProgressView().controlSize(.mini)
-                    Text("procurando…").font(.system(size: 12)).foregroundStyle(HomeStyle.label)
-                }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 18) {
-                    ForEach(unpaired) { found in
-                        HStack(spacing: 16) {
-                            Image(systemName: "playstation.logo").font(.system(size: 22)).foregroundStyle(Color(red: 0.44, green: 0.70, blue: 1))
-                                .frame(width: 48, height: 48).background(HomeStyle.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(found.name).font(.system(size: 17, weight: .bold))
-                                HStack(spacing: 6) {
-                                    Circle().fill(found.state == .on ? HomeStyle.on : HomeStyle.rest).frame(width: 7, height: 7)
-                                    Text("\(found.state == .on ? "Ligado" : "Em repouso") · \(found.address)")
-                                }
-                                .font(.system(size: 13)).foregroundStyle(HomeStyle.secondaryText)
-                            }
-                            Spacer()
-                            Button("Parear") { pair(host: found.address, ps5: found.ps5) }
-                                .buttonStyle(.borderedProminent).controlSize(.large)
-                        }
-                        .padding(.horizontal, 18).padding(.vertical, 16)
-                        .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(HomeStyle.border))
-                    }
-                    HStack(spacing: 16) {
-                        Image(systemName: "plus.circle").font(.system(size: 22)).foregroundStyle(HomeStyle.label)
-                            .frame(width: 48, height: 48).background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 12))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Não aparece?").font(.system(size: 16, weight: .semibold))
-                            Text("Ligue o console ou digite o IP dele").font(.system(size: 13)).foregroundStyle(HomeStyle.label)
-                        }
-                        Spacer()
-                        Button("Digitar IP") { pair(host: "", ps5: true) }.controlSize(.large)
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 16)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(style: StrokeStyle(lineWidth: 1, dash: [5, 4])).foregroundStyle(Color(white: 0.22)))
-                }
-            }
-        }
-    }
-
-    // MARK: Footer
-
-    private var footer: some View {
-        HStack(spacing: 12) {
-            footerButton("Parear outro console", icon: "plus.rectangle.on.rectangle", tint: Color(red: 0.44, green: 0.70, blue: 1),
-                         fill: HomeStyle.blue.opacity(0.18)) { pair(host: "", ps5: true) }
-            footerButton("Biblioteca", icon: "square.grid.2x2", tint: Color(red: 0.55, green: 0.85, blue: 0.6),
-                         fill: Color.green.opacity(0.15)) { showingLibrary = true }
-            footerButton("Histórico de sessões", icon: "clock.arrow.circlepath", tint: Color(red: 1, green: 0.78, blue: 0.44),
-                         fill: HomeStyle.rest.opacity(0.15)) { showingHistory = true }
-            footerButton("Configurações", icon: "gearshape", tint: HomeStyle.secondaryText,
-                         fill: Color(red: 0.63, green: 0.67, blue: 0.75).opacity(0.16)) { showingSettings = true }
-                .keyboardShortcut(",", modifiers: .command)
-        }
-    }
-
-    private func footerButton(_ title: String, icon: String, tint: Color, fill: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(tint)
-                    .frame(width: 36, height: 36).background(fill, in: RoundedRectangle(cornerRadius: 10))
-                Text(title).font(.system(size: 14, weight: .semibold))
-            }
-            .padding(.leading, 6).padding(.trailing, 18).frame(height: 48)
-            .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(HomeStyle.border))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: Helpers
-
-    private func pair(host: String, ps5: Bool) {
-        pairHost = host
-        pairPS5 = ps5
-        adding = true
-    }
-
-    private func update(_ console: Console, _ change: (inout Console) -> Void) {
-        guard let i = store.consoles.firstIndex(where: { $0.id == console.id }) else { return }
-        change(&store.consoles[i])
-    }
-
-    private func wake(_ c: Console) {
-        message = c.sendWakeup() ? "Sinal enviado. O PS5 leva uns 20 segundos para ligar." : "Não foi possível enviar o sinal para \(c.host)."
     }
 
     /// "agora", "há 5 min", "hoje, 20:41", "ontem, 22:10", "12 de nov., 22:10".
@@ -566,72 +74,472 @@ struct HomeView: View {
     }
 }
 
-/// First run: what LANPlay does and the three pairing steps.
-struct WelcomeCard: View {
-    var onPair: () -> Void
-    var onPS4: () -> Void
+// MARK: - Frame
+
+/// The backdrop, the bar with the tabs and the page under it.
+struct HomeFrame<Page: View>: View {
+    @EnvironmentObject private var nav: HomeNav
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var art: CGImage?
+    var palette = LookPalette.own
+    var bar = HomeBar()
+    @ViewBuilder var page: Page
 
     var body: some View {
-        HStack(alignment: .center, spacing: 48) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("BOAS-VINDAS").font(.system(size: 13, weight: .semibold)).kerning(0.6)
-                    .foregroundStyle(Color(red: 0.61, green: 0.78, blue: 1))
-                Text("Jogue o seu PS5 no Mac").font(.system(size: 44, weight: .heavy)).kerning(-1)
-                Text("Pareie o console uma vez. Depois, é só abrir o LANPlay e continuar o jogo de onde parou, em casa ou fora.")
-                    .font(.system(size: 16)).foregroundStyle(Color(red: 0.82, green: 0.86, blue: 0.91)).lineSpacing(3)
-                HStack(spacing: 12) {
-                    Button(action: onPair) {
-                        Label("Parear PS5", systemImage: "link").font(.system(size: 17, weight: .bold))
-                            .padding(.horizontal, 26).frame(height: 52)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(HomeStyle.navy)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.defaultAction)
-                    Button(action: onPS4) {
-                        Text("Tenho um PS4").font(.system(size: 15, weight: .semibold))
-                            .padding(.horizontal, 20).frame(height: 52)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(.white.opacity(0.3)))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 8)
-            }
-            .frame(width: 520, alignment: .leading)
-            VStack(spacing: 12) {
-                step(1, "Entre na sua conta PSN", "Só para obter o ID da conta; a senha fica com a Sony.")
-                step(2, "No PS5, abra Vincular dispositivo", "Configurações › Sistema › Reprodução Remota")
-                step(3, "Digite o código de 8 dígitos", "O que aparece na tela da TV. Leva menos de um minuto.")
+        ZStack {
+            LookBackdrop(art: art, strength: nav.tab == .play ? 1 : 0.22)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: art.map(ObjectIdentifier.init))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: nav.tab)
+            VStack(spacing: 0) {
+                bar
+                page.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(44)
-        .frame(maxWidth: .infinity, minHeight: 400, alignment: .leading)
-        .background {
-            ZStack(alignment: .topTrailing) {
-                HomeStyle.navy
-                Circle().stroke(.white.opacity(0.07), lineWidth: 2).frame(width: 420).offset(x: 60, y: -80)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22))
-    }
-
-    private func step(_ n: Int, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text("\(n)").font(.system(size: 15, weight: .heavy)).frame(width: 32, height: 32)
-                .background(HomeStyle.blue, in: Circle())
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 16, weight: .bold))
-                Text(detail).font(.system(size: 14)).foregroundStyle(Color(red: 0.78, green: 0.83, blue: 0.90))
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
+        .environment(\.look, palette)
+        .foregroundStyle(.white)
+        .tint(palette.luzColor)
+        .preferredColorScheme(.dark)
     }
 }
 
-/// "Rede agora": a few pings to the console every 30 s plus the Mac's Wi-Fi link.
+/// The name, the tabs, the controller and the PSN. The title bar is hidden, so the window's buttons
+/// sit in the safe area above it.
+struct HomeBar: View {
+    @EnvironmentObject private var nav: HomeNav
+    @Environment(\.look) private var look
+    var controller: String?
+    var battery: Gamepad.Battery?
+    var psn = false
+    var onTestTriggers: () -> Void = {}
+    @State private var aboutController = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Capsule().fill(look.luzColor).frame(width: 22, height: 5)
+                Text("LANPlay").font(.system(size: 20, weight: .heavy)).fixedSize()
+            }
+            .padding(.trailing, 18)
+            if nav.usingPad { key("L1") }
+            ForEach(HomeTab.allCases) { tab in
+                LookChip(title: tab.title, on: nav.tab == tab, quiet: true) { nav.tab = tab }
+                    .help("\(tab.title) (⌘\(tab.rawValue + 1))")
+            }
+            if nav.usingPad { key("R1") }
+            Spacer(minLength: 12)
+            controllerChip
+            if psn {
+                chip {
+                    Circle().fill(Color(red: 0.239, green: 0.863, blue: 0.518)).frame(width: 7, height: 7)
+                    Text("PSN conectada").fixedSize()
+                }
+            }
+        }
+        .padding(.horizontal, 48)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    private func key(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .bold)).foregroundStyle(LookPalette.ink)
+            .fixedSize().padding(.horizontal, 7).frame(height: 20).background(.white, in: Capsule())
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var controllerChip: some View {
+        if let controller {
+            let name = HomeView.shortName(controller)
+            Button { aboutController = true } label: {
+                chip {
+                    Image(systemName: "gamecontroller")
+                    Text(name).lineLimit(1).truncationMode(.tail).frame(maxWidth: 150).fixedSize(horizontal: true, vertical: false)
+                    if let battery {
+                        Image(systemName: HomeView.batteryIcon(battery))
+                        Text(battery.label).fixedSize()
+                    }
+                }
+                .foregroundStyle(battery?.low == true ? Color(red: 1, green: 0.5, blue: 0.45) : .white)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Controle \(name)\(battery.map { ", bateria \($0.label)" } ?? "")")
+            .popover(isPresented: $aboutController, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(controller).font(.headline)
+                    Text("Vibração fina: ligue o cabo USB").font(.callout).foregroundStyle(.secondary)
+                    if controller.contains("DualSense") {
+                        Button("Testar gatilhos") { onTestTriggers() }
+                            .help("Por 5 segundos: R2 fica duro como um gatilho de arma e L2 vibra")
+                    }
+                }
+                .padding(14)
+            }
+        } else {
+            chip { Image(systemName: "gamecontroller"); Text("Nenhum controle").fixedSize() }
+                .foregroundStyle(look.soft)
+                .help("Ligue o controle pelo Bluetooth ou cabo")
+        }
+    }
+
+    private func chip<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 7, content: content)
+            .font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(look.midColor.opacity(0.7), in: Capsule())
+    }
+}
+
+// MARK: - The app's side
+
+/// What the home screen keeps between sessions, until the app quits.
+@MainActor
+private enum HomeMemory {
+    static var console: UUID?
+    static var updateLater = false
+    static var signInLater = false
+    static var hiddenFound: Set<String> = []
+}
+
+/// Reads the app's objects, turns them into the plain values the pages take, and does what they ask.
+private struct HomeShell: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var discovery: ConsoleDiscovery
+    @EnvironmentObject var psn: PSNSession
+    @EnvironmentObject var nav: HomeNav
+    @ObservedObject var psnApp: PSNAppSession
+    @ObservedObject var library: GameLibrary
+    @ObservedObject var art = GameArt.shared
+    @ObservedObject var history = SessionHistory.shared
+    @ObservedObject var updater = AppUpdater.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var gamepadName: String?
+    var battery: Gamepad.Battery?
+    var onTestTriggers: () -> Void
+    var onConnect: (Console) -> Void
+
+    private enum Sheet: Identifiable {
+        case network(Console), away(Console), settings(Console), pair(host: String, ps5: Bool), signIn
+        var id: String {
+            switch self {
+            case .network: "network"
+            case .away: "away"
+            case .settings: "settings"
+            case .pair: "pair"
+            case .signIn: "signIn"
+            }
+        }
+    }
+
+    @State private var sheet: Sheet?
+    @State private var selected = HomeMemory.console
+    @State private var chosen: String?
+    @State private var message: String?
+    /// The network search had time to answer.
+    @State private var settled = false
+    @State private var palette = LookPalette.own
+    /// Dismissed notices live in HomeMemory; this redraws them.
+    @State private var dismissals = 0
+    @State private var mouse = CGPoint.zero
+    @StateObject private var glance = NetworkGlance()
+
+    private var console: Console? {
+        store.consoles.first { $0.id == selected } ?? model.primaryConsole ?? store.consoles.first
+    }
+
+    var body: some View {
+        let data = page()
+        let cover = data.selectedGame.flatMap { data.covers[$0] }
+        let consoleID = console?.id
+        HomeFrame(art: cover, palette: palette,
+                  bar: HomeBar(controller: gamepadName, battery: battery, psn: psn.isLoggedIn || psnApp.isConnected,
+                               onTestTriggers: onTestTriggers)) {
+            switch nav.tab {
+            case .play:
+                PlayPageView(data: data, perform: perform)
+            case .library:
+                LibraryPage(library: library, signedIn: psnApp.isConnected, expired: psnApp.expired, openTitleID: openTitleID,
+                            onPlay: play, onSignIn: { sheet = .signIn })
+            case .sessions:
+                SessionsPage()
+            case .settings:
+                SettingsPage()
+            }
+        }
+        .background { shortcuts }
+        .onContinuousHover(coordinateSpace: .global) { phase in
+            // The mouse moved: the controller's ring and hints go away.
+            guard case .active(let point) = phase, point != mouse else { return }
+            mouse = point
+            if nav.usingPad { nav.usingPad = false }
+        }
+        .task(id: cover.map(ObjectIdentifier.init)) {
+            // The cover's colours, off the main thread; kept per picture by the task's identity.
+            let next: LookPalette
+            if let cover { next = await Task.detached { LookPalette.from(cover) }.value } else { next = .own }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { palette = next }
+        }
+        .task(id: psnApp.isConnected) { await library.load() }
+        .task(id: consoleID) {
+            settled = false
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { settled = true }
+        }
+        .onAppear { glance.watch(console) }
+        .onChange(of: console?.host) { _, _ in glance.watch(console) }
+        .onDisappear { glance.watch(nil) }
+        // A game that has just opened on the console takes the screen.
+        .onChange(of: openHere) { old, new in if old.console == new.console, new.title != nil { chosen = nil } }
+        .onChange(of: model.waking) { _, id in if let id { select(id) } }
+        .onChange(of: sheet != nil) { _, open in nav.covered = open }
+        .sheet(item: $sheet, content: sheetView)
+    }
+
+    private var shortcuts: some View {
+        Group {
+            ForEach(HomeTab.allCases) { tab in
+                Button("") { nav.tab = tab }.keyboardShortcut(KeyEquivalent(Character("\(tab.rawValue + 1)")))
+            }
+            Button("") { nav.tab = .settings }.keyboardShortcut(",")
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func sheetView(_ sheet: Sheet) -> some View {
+        switch sheet {
+        case .network(let c): NetworkTestSheet(console: c)
+        case .away(let c): AwayAccessSheet(console: c)
+        case .settings(let c):
+            ConsoleSettingsSheet(console: c, initial: c.settings ?? store.settings) { new in update(c) { $0.settings = new } }
+        case .pair(let host, let ps5):
+            PairSheet(initialHost: host, initialPS5: ps5) { console in
+                store.consoles.append(console)
+                select(console.id)
+                self.sheet = nil
+            }
+            .environmentObject(store).environmentObject(psn).environmentObject(model)
+        case .signIn:
+            SonyLoginSheet()
+                .environmentObject(psn).environmentObject(store).environmentObject(model)
+                .onDisappear {
+                    model.objectWillChange.send()
+                    Task { await library.load(force: true) }
+                }
+        }
+    }
+
+    // MARK: What the page shows
+
+    private struct OpenGame: Equatable { var console: UUID?; var title: String? }
+
+    private var openHere: OpenGame {
+        OpenGame(console: console?.id, title: console.flatMap { model.runningGame(for: $0, live: discovery.match($0))?.titleID })
+    }
+
+    /// The game open on the chosen console, else on any other (for the library).
+    private var openTitleID: String? {
+        ([console].compactMap { $0 } + store.consoles).lazy
+            .compactMap { model.runningGame(for: $0, live: discovery.match($0))?.titleID }.first
+    }
+
+    private func game(_ g: PSNLibrary.Game) -> PlayGame {
+        PlayGame(titleID: g.titleID, name: g.name, platform: g.platform, imageURL: g.imageURL,
+                 minutes: g.minutesPlayed, lastPlayed: g.lastPlayed)
+    }
+
+    private func world(chosen: String?) -> PlayWorld {
+        var w = PlayWorld()
+        w.consoles = store.consoles.map { c in
+            let live = discovery.match(c)
+            let running = model.runningGame(for: c, live: live)
+            let seen = c.lastGame
+            return PlayConsole(
+                id: c.id, name: c.nickname, ps5: c.ps5, address: live?.address ?? c.host,
+                system: FoundConsole.readableVersion(live?.systemVersion ?? ""),
+                external: !(c.externalHost?.trimmingCharacters(in: .whitespaces).isEmpty ?? true),
+                ownSettings: c.settings != nil, autoConnect: store.autoConnectID == c.id,
+                lastGame: seen.map { PlayGame(titleID: $0.titleID, name: $0.name, platform: c.ps5 ? "PS5" : "PS4",
+                                              lastPlayed: $0.lastSeen) },
+                openSince: seen.flatMap { s in running.map { PlayLogic.same($0.titleID, s.titleID) } == true ? s.firstSeen : nil })
+        }
+        w.library = library.games.map(game)
+        w.chosen = chosen
+        w.remotePlay = psn.isLoggedIn
+        w.psnApp = psnApp.isConnected
+        w.expired = psnApp.expired
+        w.signInLater = HomeMemory.signInLater
+        w.updateLater = HomeMemory.updateLater
+        if case let .ready(version, notes) = updater.state { w.update = (version, notes) }
+        w.dualSense = gamepadName?.contains("DualSense") == true
+        w.hiddenFound = HomeMemory.hiddenFound
+        w.found = discovery.unpaired(store.consoles)
+            .map { PlayFound(name: $0.name, address: $0.address, ps5: $0.ps5, on: $0.state == .on) }
+        // Waking and opening have their own line on the page.
+        let own = model.opening != nil || (model.waking != nil && model.status?.hasPrefix("Acordando") == true)
+        w.message = (own ? nil : model.status) ?? message
+
+        guard let console else { return w }
+        w.selected = console.id
+        let live = discovery.match(console)
+        w.link = switch live?.state {
+        case .on?: .on
+        case .standby?: .standby
+        case .unknown?: .answering
+        case nil: settled ? .away : .searching
+        }
+        if let running = model.runningGame(for: console, live: live) {
+            w.open = PlayGame(titleID: running.titleID, name: running.name, platform: console.ps5 ? "PS5" : "PS4")
+        }
+        w.history = SessionRecord.totals(history.records.filter { $0.console == console.nickname })
+            .sorted { $0.last > $1.last }
+            .compactMap { t in
+                t.titleID.map { PlayGame(titleID: $0, name: t.name, platform: console.ps5 ? "PS5" : "PS4",
+                                         minutes: t.seconds / 60, lastPlayed: t.last) }
+            }
+        w.waking = model.waking == console.id
+        w.opening = model.opening?.console == console.id
+        w.networkHeadline = glance.headline
+        w.networkDetail = glance.detail.trimmingCharacters(in: .whitespaces)
+        if let last = history.records.first(where: { $0.console == console.nickname }) {
+            w.lastSession = "\(HomeView.relative(last.start)), \(HistorySheet.duration(last.seconds))"
+            w.lastSessionDetail = String(format: "Latência %.1f ms, perda %.2g %%, %.0f Mbps",
+                                         last.avgRttMs, last.avgLossPct, last.avgBitrateMbps)
+        }
+        return w
+    }
+
+    /// The settings the next session would use, when they are not the general ones.
+    private func profile(_ game: String?) -> String? {
+        let own = game.flatMap { store.gameProfiles[$0] }
+        guard let s = own ?? console?.settings else { return nil }
+        var parts = [s.hevc && s.hdr ? "HDR" : "SDR", s.pacing == .smooth ? "ritmo suave" : "ritmo imediato",
+                     "\(s.bitrateKbps / 1000) Mbps"]
+        if s.interpolation { parts.append("interpolação ligada") }
+        return "\(own != nil ? "Perfil do jogo" : "Configurações deste console"): \(parts.joined(separator: ", "))"
+    }
+
+    private func page() -> PlayData {
+        _ = dismissals
+        var data = PlayLogic.data(world(chosen: chosen))
+        data.profile = profile(data.selectedGame.flatMap { id in data.shelf.first { $0.titleID == id }?.name })
+        for g in data.shelf {
+            if let url = g.imageURL { art.hint(url, for: g.titleID) }
+            data.covers[g.titleID] = art.cover(for: g.titleID)
+        }
+        return data
+    }
+
+    // MARK: What the page asks
+
+    private func select(_ id: UUID) {
+        guard id != console?.id else { return }
+        selected = id
+        HomeMemory.console = id
+        chosen = nil
+    }
+
+    private func perform(_ action: PlayAction) {
+        switch action {
+        case .choose(let id):
+            chosen = id
+        case .openShelf(let id):
+            // Picked with the hand: do what the main button would say for it.
+            chosen = id
+            var w = world(chosen: id)
+            w.waking = false
+            w.opening = false
+            let data = PlayLogic.data(w)
+            if let main = data.buttons.first?.action { run(main, game: data.shelf.first { PlayLogic.same($0.titleID, id) }) }
+        case .showAll:
+            nav.tab = .library
+        case .console(let id):
+            select(id)
+        case .nextConsole:
+            guard let i = store.consoles.firstIndex(where: { $0.id == console?.id }) else { return }
+            select(store.consoles[(i + 1) % store.consoles.count].id)
+        case .pairPS5: sheet = .pair(host: "", ps5: true)
+        case .pairPS4: sheet = .pair(host: "", ps5: false)
+        case .pairManual: sheet = .pair(host: "", ps5: true)
+        case .pairFound(let address):
+            sheet = .pair(host: address, ps5: discovery.consoles.first { $0.address == address }?.ps5 ?? true)
+        case .hideFound:
+            HomeMemory.hiddenFound.formUnion(discovery.unpaired(store.consoles).map(\.address))
+            dismissals += 1
+        case .updateNow: updater.installNow()
+        case .updateLater:
+            HomeMemory.updateLater = true
+            dismissals += 1
+        case .signIn: sheet = .signIn
+        case .signInLater:
+            HomeMemory.signInLater = true
+            dismissals += 1
+        case .testTriggers: onTestTriggers()
+        case .dismissMessage:
+            model.status = nil
+            message = nil
+        default:
+            let data = page()
+            run(action, game: data.shelf.first { $0.titleID == data.selectedGame })
+        }
+    }
+
+    /// The actions on the chosen console.
+    private func run(_ action: PlayAction, game: PlayGame?) {
+        guard let console else { return }
+        message = nil
+        switch action {
+        case .play, .connectOnly:
+            model.status = nil
+            onConnect(console)
+        case .open:
+            guard let game else { return onConnect(console) }
+            model.openGame(PSNLibrary.Game(titleID: game.titleID, name: game.name, platform: game.platform, imageURL: game.imageURL,
+                                           lastPlayed: game.lastPlayed, minutesPlayed: game.minutes),
+                           on: console, store: store)
+        case .controller: model.connectWhenReady(console, store: store, kind: .controllerOnly)
+        case .voice: model.connectWhenReady(console, store: store, kind: .voiceOnly)
+        case .internet: model.connectOverInternet(console, store: store)
+        case .wake:
+            message = console.sendWakeup() ? "Sinal enviado. O \(console.ps5 ? "PS5" : "PS4") leva uns 20 segundos para ligar."
+                : "Não foi possível enviar o sinal para \(console.host)."
+        case .cancel: model.cancelConnect()
+        case .consoleSettings: sheet = .settings(console)
+        case .resetSettings: update(console) { $0.settings = nil }
+        case .testNetwork: sheet = .network(console)
+        case .awayAccess: sheet = .away(console)
+        case .autoConnect: store.autoConnectID = store.autoConnectID == console.id ? nil : console.id
+        case .remove:
+            store.consoles.removeAll { $0.id == console.id }
+            selected = nil
+            chosen = nil
+        default: break
+        }
+    }
+
+    /// A game picked in the library.
+    private func play(_ game: PSNLibrary.Game) {
+        nav.tab = .play
+        guard let id = PlayLogic.target(platform: game.platform, consoles: store.consoles.map { ($0.id, $0.ps5) },
+                                        selected: console?.id),
+              let target = store.consoles.first(where: { $0.id == id }) else {
+            message = "Pareie um console primeiro."
+            return
+        }
+        select(id)
+        chosen = game.titleID
+        message = nil
+        model.openGame(game, on: target, store: store)
+    }
+
+    private func update(_ console: Console, _ change: (inout Console) -> Void) {
+        guard let i = store.consoles.firstIndex(where: { $0.id == console.id }) else { return }
+        change(&store.consoles[i])
+    }
+}
+
+/// The network now: a few pings to the console every 30 s plus the Mac's Wi-Fi link.
 @MainActor
 final class NetworkGlance: ObservableObject {
     @Published private(set) var headline = "Medindo…"
@@ -663,13 +571,13 @@ final class NetworkGlance: ObservableObject {
             default: nil
             }
         }
-        let medium = link == nil ? "Cabo" : "Wi-Fi \(band ?? "")"
+        let medium = link == nil ? "Cabo" : band.map { "Wi-Fi \($0)" } ?? "Wi-Fi"
         guard let r = NetworkTest.analyse(rtts: rtts, linkMbps: link, band: band) else {
             headline = medium
             detail = "O console não respondeu ao ping"
             return
         }
-        headline = String(format: "%@ · %.1f ms", medium, r.rttMs)
+        headline = "\(medium), \(r.rttMs.formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "pt_BR")))) ms"
         let rec = r.recommendation
         detail = "Recomendado: \(rec.bitrateKbps / 1000) Mbps, ritmo \(rec.pacing == .smooth ? "suave" : "imediato")"
     }

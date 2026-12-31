@@ -106,6 +106,8 @@ final class AppModel: ObservableObject {
     let psn = PSNSession()
     /// Optional PlayStation-app login, for presence (the game open) and catalog covers.
     let psnApp = PSNAppSession()
+    /// The account's games, for the home screen and the library.
+    let library = GameLibrary()
     private var activity: NSObjectProtocol?
     private var wakeTask: Task<Void, Never>?
 
@@ -124,6 +126,7 @@ final class AppModel: ObservableObject {
         $session.sink { [weak self] _ in DispatchQueue.main.async { self?.refreshIntegrations() } }.store(in: &cancellables)
         let psnApp = self.psnApp
         GameArt.shared.psnToken = { try await psnApp.validToken() }
+        library.token = { try await psnApp.validToken() }
         // Never leave the mouse captured when switching to another app.
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.session?.setKeyboardMouse(false) }
@@ -326,6 +329,74 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: Opening a game
+
+    /// A game PSN was asked to open, to be connected to once PSN accepts the request.
+    struct Opening: Equatable {
+        let serial = UUID()
+        let console: UUID
+        let titleID: String
+    }
+    /// Cleared by any connection that starts meanwhile, so this one does not start on top of it.
+    @Published private(set) var opening: Opening?
+    private var openTask: Task<Void, Never>?
+
+    /// Opens a game of the library: asks PSN to start it on the PS5 and connects. With the game
+    /// already open, on a PS4 or without the PSN login, only connects.
+    func openGame(_ game: PSNLibrary.Game, on console: Console, store: Store) {
+        let live = discovery.match(console)
+        let open = runningGame(for: console, live: live)?.titleID ?? (live == nil ? presence?.titleID : nil)
+        guard PlayLogic.canAsk(ps5: console.ps5, platform: game.platform, signedIn: psnApp.isConnected,
+                               open: open.map { PlayLogic.same($0, game.titleID) } ?? false) else {
+            cancelConnect()
+            status = nil
+            connectWhenReady(console, store: store)
+            return
+        }
+        if opening?.console == console.id, opening?.titleID == game.titleID { return } // already on its way
+        cancelConnect()
+        let request = Opening(console: console.id, titleID: game.titleID)
+        opening = request
+        status = "Abrindo \(game.name) no \(console.nickname)…"
+        let psnApp = self.psnApp
+        openTask = Task { [weak self] in
+            // Connects once, and only while this request is still the one wanted.
+            @MainActor func connect() {
+                guard let self, self.opening?.serial == request.serial else { return }
+                self.opening = nil
+                self.status = nil
+                guard self.session == nil, self.waking == nil else { return }
+                self.connectWhenReady(store.consoles.first { $0.id == console.id } ?? console, store: store)
+            }
+            var failure: String?
+            do {
+                let token = try await psnApp.validToken()
+                try Task.checkCancellation()
+                try await PSNLibrary.launch(titleID: game.titleID, console: console.nickname, token: token) { connect() }
+            } catch {
+                if Task.isCancelled { return }
+                failure = error.localizedDescription
+                SessionLog.shared.write("Abrir jogo: \(error.localizedDescription)")
+            }
+            if Task.isCancelled { return }
+            connect() // even when PSN refused: the console may still be reached
+            if let failure {
+                self?.status = failure
+                self?.session?.show(notice: failure)
+            }
+        }
+    }
+
+    /// Gives up a game being opened or a console being woken.
+    func cancelConnect() {
+        openTask?.cancel()
+        openTask = nil
+        let asked = opening != nil
+        opening = nil
+        cancelWake()
+        if asked { status = "Cancelado. Se a PSN já recebeu o pedido, o jogo ainda pode abrir no console." }
+    }
+
     // MARK: PSN presence
 
     /// What the logged-in PSN account plays (the PS5's LAN answer no longer says).
@@ -502,6 +573,7 @@ final class AppModel: ObservableObject {
     /// Connects, waking the console first when the network search sees it in rest mode.
     /// Also follows the console to a new IP if DHCP moved it.
     func connectWhenReady(_ console: Console, store: Store, kind: StreamSession.Kind = .full) {
+        opening = nil
         var console = console
         if let found = discovery.match(console), found.address != console.host,
            let i = store.consoles.firstIndex(where: { $0.id == console.id }) {
@@ -566,6 +638,7 @@ final class AppModel: ObservableObject {
     /// Reaches the console through PSN (away from home, or when the LAN search cannot see it).
     /// The console must be on or in rest mode with "stay connected to the internet" enabled.
     func connectOverInternet(_ console: Console, store: Store, kind: StreamSession.Kind = .full) {
+        opening = nil
         status = "Procurando \(console.nickname) na sua conta PSN…"
         Task {
             do {
@@ -591,7 +664,13 @@ final class AppModel: ObservableObject {
 
     func connect(_ console: Console, settings: StreamSettings, internet: StreamSession.Internet? = nil,
                  game: String? = nil, profile: String? = nil, kind: StreamSession.Kind = .full) {
+        // Whatever else was on its way stops here, and the controller is the game's.
+        opening = nil
+        wakeTask?.cancel()
+        waking = nil
         endSession()
+        askingToLeave = false
+        gamepad.dialogHandler = nil
         var settings = settings
         let screen = ScreenChoice.screen(named: settings.playScreen)
         // On a screen without HDR, the PS5's own tone mapping looks better than showing HDR there.

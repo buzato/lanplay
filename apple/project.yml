@@ -41,6 +41,7 @@ targetTemplates:
           - LANPlayApp.swift
           - Views/HomeView.swift
           - Views/Home.swift
+          - Views/PlayPage.swift
           - Views/SettingsWindow.swift
           - Views/StreamView.swift
           - Views/ScreenChoice.swift
